@@ -6,6 +6,7 @@ import { BudgetGuard } from "../src/core/budget.js";
 import { FlowMusicError } from "../src/core/errors.js";
 import {
   appendJobRecord,
+  compactJobLedgerIfNeeded,
   findUnfinishedBilledJobs,
   matchRecoverableTracks,
   readLatestJobRecords,
@@ -190,6 +191,48 @@ describe("Local JSONL job ledger & recovery", () => {
         })
       ).rejects.toMatchObject({ code: "INVALID_CONFIG", charged: "no" });
       expect(executeCalled).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("compacts oversized ledger atomically while preserving all unfinished billed jobs", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowmusic-compact-"));
+    const ledgerPath = path.join(tmpDir, "jobs.jsonl");
+
+    try {
+      // 写入 1 条早期未完成任务 + 6 条已完成任务（共 7 行）
+      appendJobRecord(
+        ledgerPath,
+        makeRecord({
+          jobKey: "old-unfinished",
+          status: "submitted",
+          updatedAt: "2026-12-12T08:00:00.000Z"
+        })
+      );
+      for (let i = 1; i <= 6; i += 1) {
+        appendJobRecord(
+          ledgerPath,
+          makeRecord({
+            jobKey: `done-${i}`,
+            status: "succeeded",
+            updatedAt: `2026-12-12T09:0${i}:00.000Z`
+          })
+        );
+      }
+
+      const compacted = compactJobLedgerIfNeeded(ledgerPath, {
+        triggerLines: 5,
+        keepRecords: 2
+      });
+      expect(compacted).toBe(true);
+
+      const remaining = readLatestJobRecords(ledgerPath);
+      const keys = remaining.map((r) => r.jobKey);
+      expect(keys).toContain("old-unfinished");
+      expect(keys).toContain("done-6");
+      expect(keys).toContain("done-5");
+      expect(keys).not.toContain("done-1");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

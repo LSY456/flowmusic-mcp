@@ -1,6 +1,16 @@
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { FlowMusicError } from "../core/errors.js";
+
+const requireJson = createRequire(import.meta.url);
+const rawPackageJson = requireJson("../../package.json") as { version?: unknown };
+
+/** 从 package.json 读取的单一包版本号真源，避免 CLI 与 MCP Server 硬编码失步 */
+export const PACKAGE_VERSION =
+  typeof rawPackageJson.version === "string" && rawPackageJson.version.length > 0
+    ? rawPackageJson.version
+    : "0.1.0";
 
 export interface ProxyConfig {
   /** 不含账号密码的纯净代理地址（如 http://127.0.0.1:7897），安全用于日志展示与 --proxy-server 参数 */

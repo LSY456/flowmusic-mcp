@@ -4,7 +4,7 @@ import { ProviderRegistry } from "../adapters/base.js";
 import { FlowMusicAdapter } from "../adapters/flowmusic.js";
 import { GeminiMusicAdapter } from "../adapters/gemini-music.js";
 import { createBrowserSessionPool, type BrowserSessionPool } from "../browser/session-pool.js";
-import type { RuntimeConfig } from "../config/env.js";
+import { PACKAGE_VERSION, type RuntimeConfig } from "../config/env.js";
 import { BudgetGuard } from "../core/budget.js";
 import { SerialTaskQueue } from "../core/queue.js";
 import { registerFlowMusicTools } from "./tools.js";
@@ -29,7 +29,7 @@ export function createDefaultRegistry(): ProviderRegistry {
 export function createFlowMusicMcpServer(config: RuntimeConfig): FlowMusicServerBundle {
   const server = new McpServer({
     name: "flowmusic-mcp",
-    version: "0.1.0"
+    version: PACKAGE_VERSION
   });
 
   const budget = new BudgetGuard({

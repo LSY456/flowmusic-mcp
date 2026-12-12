@@ -11,6 +11,7 @@ import { runProbe } from "./commands/probe.js";
 import { runRecoverCommand } from "./commands/recover.js";
 import {
   DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK,
+  PACKAGE_VERSION,
   parseCliNonNegativeInt,
   parseCliNonNegativeNumber,
   parseCliPositiveInt
@@ -44,7 +45,7 @@ const program = new Command();
 program
   .name("flowmusic")
   .description("Unofficial CLI & MCP Server for Google Flow Music and Gemini Music (Lyria 3.5)")
-  .version("0.1.0");
+  .version(PACKAGE_VERSION);
 
 program
   .command("doctor")

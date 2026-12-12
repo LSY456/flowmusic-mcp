@@ -24,6 +24,11 @@ import type {
 const RECOVERY_EARLIEST_OFFSET_MS = 30_000;
 const RECOVERY_LATEST_OFFSET_MS = 15 * 60 * 1000;
 
+/** 账本自动瘦身阈值：文件超过 256KB 且有效行超过 2000 行时，压缩保留最近 500 个已完成任务及全部未完成任务 */
+const DEFAULT_COMPACT_MIN_BYTES = 256 * 1024;
+const DEFAULT_COMPACT_TRIGGER_LINES = 2000;
+const DEFAULT_COMPACT_KEEP_RECORDS = 500;
+
 export interface RecoverSummary {
   provider: ProviderId;
   ledgerPath: string;
@@ -41,6 +46,73 @@ export function appendJobRecord(ledgerPath: string, record: JobLedgerRecord): vo
   fs.mkdirSync(dir, { recursive: true });
   const line = `${JSON.stringify(record)}\n`;
   fs.appendFileSync(ledgerPath, line, "utf8");
+
+  try {
+    const stat = fs.statSync(ledgerPath);
+    if (stat.size >= DEFAULT_COMPACT_MIN_BYTES) {
+      compactJobLedgerIfNeeded(ledgerPath);
+    }
+  } catch {
+    // 自动瘦身检查失败不影响主流程已落盘的账本记录
+  }
+}
+
+/**
+ * 当本地账本累积过多历史状态行时执行原子压缩：
+ * 1. 100% 保留所有待恢复任务（submitted 或 failed 且 charged !== "no"），绝不因压缩丢失扣费线索；
+ * 2. 已完结任务按更新时间仅保留最近 keepRecords 条最新状态。
+ */
+export function compactJobLedgerIfNeeded(
+  ledgerPath: string,
+  options: { triggerLines?: number; keepRecords?: number } = {}
+): boolean {
+  if (!fs.existsSync(ledgerPath)) {
+    return false;
+  }
+
+  const triggerLines = options.triggerLines ?? DEFAULT_COMPACT_TRIGGER_LINES;
+  const keepRecords = options.keepRecords ?? DEFAULT_COMPACT_KEEP_RECORDS;
+  const rawContent = fs.readFileSync(ledgerPath, "utf8");
+  const nonEmptyLines = rawContent.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (nonEmptyLines.length <= triggerLines) {
+    return false;
+  }
+
+  const latestRecords = readLatestJobRecords(ledgerPath);
+  const unfinished: JobLedgerRecord[] = [];
+  const finished: JobLedgerRecord[] = [];
+
+  for (const record of latestRecords) {
+    const needsRecovery =
+      record.status === "submitted" || (record.status === "failed" && record.charged !== "no");
+    if (needsRecovery) {
+      unfinished.push(record);
+    } else {
+      finished.push(record);
+    }
+  }
+
+  const keptFinished = finished.slice(0, Math.max(0, keepRecords));
+  const merged = [...unfinished, ...keptFinished];
+  merged.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+
+  const serialized = merged.map((item) => JSON.stringify(item)).join("\n") + (merged.length > 0 ? "\n" : "");
+  const tempPath = `${ledgerPath}.tmp-${process.pid}-${Date.now()}`;
+
+  try {
+    fs.writeFileSync(tempPath, serialized, "utf8");
+    fs.renameSync(tempPath, ledgerPath);
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+    } catch {
+      // 忽略临时文件清理异常
+    }
+    throw err;
+  }
 }
 
 /**

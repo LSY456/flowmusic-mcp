@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { PACKAGE_VERSION } from "../src/config/env.js";
 
 const ROOT_DIR = process.cwd();
 
@@ -13,11 +14,16 @@ describe("npm package release & tarball safety", () => {
 
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")) as {
       name: string;
+      version: string;
       files: string[];
       bin: Record<string, string>;
       engines: { node: string };
+      publishConfig?: { registry?: string; access?: string };
     };
     expect(pkg.name).toBe("flowmusic-mcp");
+    expect(PACKAGE_VERSION).toBe(pkg.version);
+    expect(pkg.publishConfig?.registry).toBe("https://registry.npmjs.org/");
+    expect(pkg.publishConfig?.access).toBe("public");
     expect(pkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "SPEC.md", "LICENSE"]));
     expect(pkg.bin.flowmusic).toBe("./dist/cli.js");
     expect(pkg.bin["flowmusic-mcp"]).toBe("./dist/cli.js");

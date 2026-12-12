@@ -11,6 +11,10 @@
   "bugs": {
     "url": "https://github.com/LSY456/flowmusic-mcp/issues"
   },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
