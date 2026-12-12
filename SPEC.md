@@ -87,8 +87,11 @@ flowmusic-mcp/
 | `flowmusic_doctor` | 否 | 注册 | 检查 Node 版本、本机 Chrome/Edge、代理配置与持久化 Profile 目录 |
 | `flowmusic_list_providers` | 否 | 注册 | 返回可用音乐站点 (`flowmusic`, `gemini-music`) 及其协议就绪状态 |
 | `flowmusic_queue_status` | 否 | 注册 | 返回单 Worker 串行队列当前运行状态与统计 |
-| `flowmusic_download` | 否 | 注册 | 根据已有 trackId 或下载任务将音频保存到本地路径（不触发新生成） |
-| `flowmusic_generate` | **是** | **不注册** | 触发音乐生成任务；受 `BudgetGuard`（`FLOW_MUSIC_MAX_CREDITS`）和 `SerialTaskQueue`（`billed: true` 禁止重试）双重保护 |
+| `flowmusic_credits` | 否 | 注册 | 只读查询当前账号剩余积分 |
+| `flowmusic_list_tracks` | 否 | 注册 | 只读列出历史已生成音轨（含 `trackId`、时长与 `soundPrompt`） |
+| `flowmusic_recover` | 否 | 注册 | 比对本地 `jobs.jsonl` 账本与远端历史，找回中断任务并可选免费下载 |
+| `flowmusic_download` | 否 | 注册 | 根据已有 `trackId` 将音频保存到本地路径并返回 `gflowAudio` 交接对象 |
+| `flowmusic_generate` | **是** | **不注册** | 触发音乐生成任务（默认估算 5 积分）；受 `BudgetGuard`、本地账本和 `SerialTaskQueue`（`billed: true` 禁止重试）保护 |
 
 ## 4. 任务状态机与并发/计费安全边界
 

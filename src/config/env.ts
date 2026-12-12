@@ -15,9 +15,14 @@ export interface RuntimeConfig {
   maxCredits: number;
   noSpend: boolean;
   probeLogDir: string;
+  jobsLedgerPath: string;
 }
 
-const DEFAULT_MAX_CREDITS = 10;
+/** Flow Music 实机核实的单首歌曲默认消耗积分 */
+export const DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK = 5;
+
+/** 默认单次预算上限（可覆盖 2 首 Flow Music 生成，超出需显式调高） */
+export const DEFAULT_MAX_CREDITS = 10;
 
 export function resolveProxy(env: NodeJS.ProcessEnv = process.env): ProxyConfig | null {
   const candidates: Array<ProxyConfig["source"]> = [
@@ -29,7 +34,9 @@ export function resolveProxy(env: NodeJS.ProcessEnv = process.env): ProxyConfig 
 
   for (const source of candidates) {
     const raw = env[source]?.trim();
-    if (!raw) continue;
+    if (!raw) {
+      continue;
+    }
     try {
       const parsed = new URL(raw);
       if (!["http:", "https:", "socks5:", "socks4:"].includes(parsed.protocol)) {
@@ -51,13 +58,28 @@ export function resolveProxy(env: NodeJS.ProcessEnv = process.env): ProxyConfig 
 
 export function resolveUserDataDir(env: NodeJS.ProcessEnv = process.env): string {
   const custom = env.FLOW_MUSIC_USER_DATA_DIR?.trim();
-  if (custom) return path.resolve(custom);
+  if (custom) {
+    return path.resolve(custom);
+  }
   return path.join(os.homedir(), ".flowmusic-mcp", "chrome-profile");
+}
+
+/**
+ * 解析本地计费任务账本路径（纯 JSONL 文件，避免引入原生 SQLite 依赖）。
+ */
+export function resolveJobsLedgerPath(env: NodeJS.ProcessEnv = process.env): string {
+  const custom = env.FLOW_MUSIC_LEDGER_PATH?.trim();
+  if (custom) {
+    return path.resolve(custom);
+  }
+  return path.join(os.homedir(), ".flowmusic-mcp", "jobs.jsonl");
 }
 
 export function resolveMaxCredits(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.FLOW_MUSIC_MAX_CREDITS?.trim();
-  if (!raw) return DEFAULT_MAX_CREDITS;
+  if (!raw) {
+    return DEFAULT_MAX_CREDITS;
+  }
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 0) {
     throw new FlowMusicError({
@@ -71,13 +93,20 @@ export function resolveMaxCredits(env: NodeJS.ProcessEnv = process.env): number 
 }
 
 export function resolveNoSpend(cliNoSpend = false, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (cliNoSpend) return true;
+  if (cliNoSpend) {
+    return true;
+  }
   const raw = env.FLOW_MUSIC_NO_SPEND?.trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes";
 }
 
 export function resolveRuntimeConfig(
-  options: { noSpend?: boolean; userDataDir?: string; probeLogDir?: string } = {},
+  options: {
+    noSpend?: boolean;
+    userDataDir?: string;
+    probeLogDir?: string;
+    jobsLedgerPath?: string;
+  } = {},
   env: NodeJS.ProcessEnv = process.env
 ): RuntimeConfig {
   return {
@@ -87,6 +116,9 @@ export function resolveRuntimeConfig(
     cdpUrl: env.FLOW_MUSIC_CDP_URL?.trim() || null,
     maxCredits: resolveMaxCredits(env),
     noSpend: resolveNoSpend(Boolean(options.noSpend), env),
-    probeLogDir: path.resolve(options.probeLogDir ?? ".probe-logs")
+    probeLogDir: path.resolve(options.probeLogDir ?? ".probe-logs"),
+    jobsLedgerPath: options.jobsLedgerPath
+      ? path.resolve(options.jobsLedgerPath)
+      : resolveJobsLedgerPath(env)
   };
 }

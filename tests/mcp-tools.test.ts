@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { resolveRuntimeConfig } from "../src/config/env.js";
+import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK, resolveRuntimeConfig } from "../src/config/env.js";
+import { GenerateMusicInputSchema } from "../src/mcp/schemas.js";
 import { createFlowMusicMcpServer } from "../src/mcp/server.js";
 import { ALL_TOOL_METADATA, selectToolsForMode } from "../src/mcp/tools.js";
 
@@ -14,6 +15,7 @@ describe("MCP tool registration & --no-spend filtering", () => {
     expect(registeredTools).toContain("flowmusic_queue_status");
     expect(registeredTools).toContain("flowmusic_credits");
     expect(registeredTools).toContain("flowmusic_list_tracks");
+    expect(registeredTools).toContain("flowmusic_recover");
     expect(registeredTools).toContain("flowmusic_download");
   });
 
@@ -31,7 +33,14 @@ describe("MCP tool registration & --no-spend filtering", () => {
     expect(registeredTools).toContain("flowmusic_queue_status");
     expect(registeredTools).toContain("flowmusic_credits");
     expect(registeredTools).toContain("flowmusic_list_tracks");
+    expect(registeredTools).toContain("flowmusic_recover");
     expect(registeredTools).toContain("flowmusic_download");
     expect(selectToolsForMode(true).every((t) => !t.spendsCredits)).toBe(true);
+  });
+
+  it("calibrates default estimatedCredits for flowmusic_generate to 5 credits", () => {
+    const parsed = GenerateMusicInputSchema.parse({ prompt: "calm piano bgm" });
+    expect(parsed.estimatedCredits).toBe(DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK);
+    expect(parsed.estimatedCredits).toBe(5);
   });
 });

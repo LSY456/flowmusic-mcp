@@ -8,8 +8,10 @@ import { runGenerateCommand } from "./commands/generate.js";
 import { runHistoryCommand } from "./commands/history.js";
 import { runMcpCommand } from "./commands/mcp.js";
 import { runProbe } from "./commands/probe.js";
+import { runRecoverCommand } from "./commands/recover.js";
+import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK } from "./config/env.js";
 import { isFlowMusicError } from "./core/errors.js";
-import type { AudioFormat, ProviderId } from "./core/types.js";
+import type { AudioFormat, BgmPresetId, ProviderId } from "./core/types.js";
 
 function parseProvider(value: string): ProviderId {
   if (value === "flowmusic" || value === "gemini-music") {
@@ -23,6 +25,13 @@ function parseFormat(value: string): AudioFormat {
     return value;
   }
   throw new Error(`Unsupported format "${value}". Use "mp3" or "wav".`);
+}
+
+function parseBgmPreset(value: string): BgmPresetId {
+  if (value === "vlog" || value === "cinematic" || value === "upbeat" || value === "ambient") {
+    return value;
+  }
+  throw new Error(`Unsupported bgm preset "${value}". Use "vlog", "cinematic", "upbeat", or "ambient".`);
 }
 
 const program = new Command();
@@ -97,16 +106,22 @@ program
 
 program
   .command("generate")
-  .description("Generate music via Flow Music (protected by BudgetGuard and non-retrying serial queue)")
+  .description("Generate music via Flow Music (protected by BudgetGuard, local ledger, and non-retrying serial queue)")
   .requiredOption("--prompt <text>", "Musical style/mood/instrumentation prompt")
   .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
   .option("--title <title>", "Optional track title")
+  .option("--bgm-preset <preset>", "Optional video BGM preset: vlog | cinematic | upbeat | ambient", parseBgmPreset)
   .option("--duration <seconds>", "Optional target track duration in seconds", (v) => Number(v))
-  .option("--instrumental", "Request instrumental-only track", false)
+  .option("--instrumental", "Request instrumental-only track")
   .option("-o, --out <file>", "Optional local file path to auto-download the generated track")
-  .option("--out-dir <dir>", "Optional directory to auto-download the generated track")
+  .option("--out-dir <dir>", "Optional directory to auto-download without overwriting existing files")
   .option("-f, --format <format>", "Download format: mp3 | wav", parseFormat)
-  .option("--estimated-credits <n>", "Estimated credit cost for BudgetGuard check", (v) => Number(v), 1)
+  .option(
+    "--estimated-credits <n>",
+    `Estimated credit cost for BudgetGuard check (default ${DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK})`,
+    (v) => Number(v),
+    DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK
+  )
   .option("--no-spend", "Block credit-spending execution")
   .option("--headed", "Show browser window during generation", false)
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
@@ -115,8 +130,9 @@ program
       provider: ProviderId;
       prompt: string;
       title?: string;
+      bgmPreset?: BgmPresetId;
       duration?: number;
-      instrumental: boolean;
+      instrumental?: boolean;
       out?: string;
       outDir?: string;
       format?: AudioFormat;
@@ -129,6 +145,7 @@ program
         provider: opts.provider,
         prompt: opts.prompt,
         title: opts.title,
+        bgmPreset: opts.bgmPreset,
         duration: opts.duration,
         instrumental: opts.instrumental,
         out: opts.out,
@@ -139,6 +156,28 @@ program
         headed: opts.headed,
         userDataDir: opts.userDataDir
       });
+    }
+  );
+
+program
+  .command("recover")
+  .description("Check local job ledger against remote history to recover tracks without spending credits again")
+  .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
+  .option("-l, --limit <n>", "Remote track history fetch limit", (v) => Number(v), 30)
+  .option("--download-dir <dir>", "Auto-download matched tracks into this directory without overwriting")
+  .option("-f, --format <format>", "Download format when --download-dir is set: mp3 | wav", parseFormat, "mp3")
+  .option("--headed", "Show browser window during recovery", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .action(
+    async (opts: {
+      provider: ProviderId;
+      limit: number;
+      downloadDir?: string;
+      format: AudioFormat;
+      headed: boolean;
+      userDataDir?: string;
+    }) => {
+      await runRecoverCommand(opts);
     }
   );
 
