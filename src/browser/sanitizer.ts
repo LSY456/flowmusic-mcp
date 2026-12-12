@@ -16,6 +16,7 @@ export interface SanitizedProbeEntry {
   url: string;
   host: string;
   pathname: string;
+  rpcids: string | null;
   status: number;
   resourceType: string;
   contentType: string | null;
@@ -26,6 +27,27 @@ export interface SanitizedProbeEntry {
   requestJsonTopLevel: Record<string, string> | string | null;
   jsonTopLevel: Record<string, string> | string | null;
   downloadHint: DownloadHint;
+}
+
+/**
+ * 提取 Google batchexecute 等接口 URL 中的 rpcids 查询参数，便于排查内部 RPC 调用。
+ */
+export function extractRpcIds(rawUrl: string): string | null {
+  if (!rawUrl || rawUrl.startsWith("blob:") || rawUrl.startsWith("data:")) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(rawUrl);
+    const rpcids = parsed.searchParams.get("rpcids");
+    if (!rpcids) {
+      return null;
+    }
+    const trimmed = rpcids.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
 }
 
 export function sanitizeUrl(rawUrl: string): { url: string; host: string; pathname: string } {
