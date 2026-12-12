@@ -3,13 +3,15 @@ import type { ProviderRegistry } from "../adapters/base.js";
 import { detectLocalBrowser, launchPersistentBrowser } from "../browser/chrome.js";
 import type { RuntimeConfig } from "../config/env.js";
 import type { BudgetGuard } from "../core/budget.js";
-import { isFlowMusicError, toFlowMusicError } from "../core/errors.js";
+import { FlowMusicError, isFlowMusicError, toFlowMusicError } from "../core/errors.js";
 import type { SerialTaskQueue } from "../core/queue.js";
 import {
+  CreditsInputShape,
   DoctorInputShape,
   DownloadTrackInputShape,
   GenerateMusicInputShape,
   ListProvidersInputShape,
+  ListTracksInputShape,
   QueueStatusInputShape
 } from "./schemas.js";
 
@@ -33,6 +35,16 @@ export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
   {
     name: "flowmusic_queue_status",
     description: "Inspect the single-worker serial task queue status and recent history.",
+    spendsCredits: false
+  },
+  {
+    name: "flowmusic_credits",
+    description: "Check remaining credits for a music provider without spending any credits.",
+    spendsCredits: false
+  },
+  {
+    name: "flowmusic_list_tracks",
+    description: "List recent generated tracks (trackId, title, duration, soundPrompt) without spending credits.",
     spendsCredits: false
   },
   {
@@ -136,6 +148,94 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
     registered.push("flowmusic_queue_status");
   }
 
+  if (enabledNames.has("flowmusic_credits")) {
+    server.tool(
+      "flowmusic_credits",
+      "Check remaining credits for a music provider without spending any credits.",
+      CreditsInputShape,
+      async (args) => {
+        try {
+          const adapter = deps.registry.get(args.provider);
+          if (!adapter.getCredits) {
+            throw new FlowMusicError({
+              code: "ADAPTER_NOT_IMPLEMENTED",
+              message: `Provider "${args.provider}" does not support credits query yet.`,
+              charged: "no",
+              next_action: "Use provider \"flowmusic\" for credits inspection."
+            });
+          }
+          const result = await deps.queue.enqueue({
+            label: `credits:${args.provider}`,
+            billed: false,
+            run: async () => {
+              const session = await launchPersistentBrowser({
+                userDataDir: deps.config.userDataDir,
+                proxy: deps.config.proxy,
+                chromePath: deps.config.chromePath,
+                cdpUrl: deps.config.cdpUrl,
+                headless: true
+              });
+              try {
+                const page = session.context.pages()[0] ?? (await session.context.newPage());
+                return await adapter.getCredits!(page);
+              } finally {
+                await session.close();
+              }
+            }
+          });
+          return formatJsonResult({ ok: true, result });
+        } catch (err) {
+          return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push("flowmusic_credits");
+  }
+
+  if (enabledNames.has("flowmusic_list_tracks")) {
+    server.tool(
+      "flowmusic_list_tracks",
+      "List recent generated tracks (trackId, title, duration, soundPrompt) without spending credits.",
+      ListTracksInputShape,
+      async (args) => {
+        try {
+          const adapter = deps.registry.get(args.provider);
+          if (!adapter.listTracks) {
+            throw new FlowMusicError({
+              code: "ADAPTER_NOT_IMPLEMENTED",
+              message: `Provider "${args.provider}" does not support track history listing yet.`,
+              charged: "no",
+              next_action: "Use provider \"flowmusic\" for track history listing."
+            });
+          }
+          const tracks = await deps.queue.enqueue({
+            label: `history:${args.provider}`,
+            billed: false,
+            run: async () => {
+              const session = await launchPersistentBrowser({
+                userDataDir: deps.config.userDataDir,
+                proxy: deps.config.proxy,
+                chromePath: deps.config.chromePath,
+                cdpUrl: deps.config.cdpUrl,
+                headless: true
+              });
+              try {
+                const page = session.context.pages()[0] ?? (await session.context.newPage());
+                return await adapter.listTracks!(page, { limit: args.limit, offset: args.offset });
+              } finally {
+                await session.close();
+              }
+            }
+          });
+          return formatJsonResult({ ok: true, count: tracks.length, tracks });
+        } catch (err) {
+          return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push("flowmusic_list_tracks");
+  }
+
   if (enabledNames.has("flowmusic_download")) {
     server.tool(
       "flowmusic_download",
@@ -192,7 +292,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
                 proxy: deps.config.proxy,
                 chromePath: deps.config.chromePath,
                 cdpUrl: deps.config.cdpUrl,
-                headless: false
+                headless: true
               });
               try {
                 const page = session.context.pages()[0] ?? (await session.context.newPage());

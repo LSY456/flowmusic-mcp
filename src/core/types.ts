@@ -1,5 +1,7 @@
 export type ProviderId = "flowmusic" | "gemini-music";
 
+export type AudioFormat = "mp3" | "wav";
+
 export interface ProviderDescriptor {
   id: ProviderId;
   name: string;
@@ -8,13 +10,37 @@ export interface ProviderDescriptor {
   notes: string;
 }
 
+export interface CreditsInfo {
+  provider: ProviderId;
+  creditsRemaining: number | null;
+  raw?: Record<string, unknown>;
+}
+
+export interface TrackSummary {
+  trackId: string;
+  provider: ProviderId;
+  title: string;
+  durationSeconds?: number;
+  createdAt?: string;
+  soundPrompt?: string;
+  instrumental?: boolean;
+  conversationId?: string;
+  operationId?: string;
+  audioUrl?: string;
+  wavUrl?: string;
+}
+
 export interface GenerateMusicRequest {
   provider: ProviderId;
   prompt: string;
+  title?: string;
   durationSeconds?: number;
   instrumental?: boolean;
   outputDir?: string;
+  outputPath?: string;
+  format?: AudioFormat;
   estimatedCredits?: number;
+  pollTimeoutMs?: number;
 }
 
 export interface GeneratedTrack {
@@ -24,18 +50,22 @@ export interface GeneratedTrack {
   mimeType?: string;
   localPath?: string;
   durationSeconds?: number;
+  operationId?: string;
+  conversationId?: string;
 }
 
 export interface GenerateMusicResult {
   provider: ProviderId;
   tracks: GeneratedTrack[];
   creditsUsed?: number;
+  creditsRemaining?: number | null;
 }
 
 export interface DownloadTrackRequest {
   provider: ProviderId;
   trackId: string;
   outputPath: string;
+  format?: AudioFormat;
 }
 
 export interface DownloadTrackResult {

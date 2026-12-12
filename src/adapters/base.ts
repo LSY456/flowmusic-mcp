@@ -2,12 +2,14 @@ import type { Page } from "playwright-core";
 import { FlowMusicError } from "../core/errors.js";
 import type {
   AuthSessionStatus,
+  CreditsInfo,
   DownloadTrackRequest,
   DownloadTrackResult,
   GenerateMusicRequest,
   GenerateMusicResult,
   ProviderDescriptor,
-  ProviderId
+  ProviderId,
+  TrackSummary
 } from "../core/types.js";
 
 /**
@@ -24,6 +26,16 @@ export interface MusicProviderAdapter {
    * 检查当前浏览器持久化上下文是否已登录目标站点。
    */
   checkAuth(page: Page): Promise<AuthSessionStatus>;
+
+  /**
+   * 只读查询账号剩余积分（不消耗积分）。
+   */
+  getCredits?(page: Page): Promise<CreditsInfo>;
+
+  /**
+   * 只读列出账号历史已生成音轨（不消耗积分）。
+   */
+  listTracks?(page: Page, options?: { limit?: number; offset?: number }): Promise<TrackSummary[]>;
 
   /**
    * 触发 Lyria 3.5 音乐生成（由上层 BudgetGuard 与 SerialTaskQueue 保护）。

@@ -1,12 +1,13 @@
 import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveRuntimeConfig } from "../config/env.js";
-import type { ProviderId } from "../core/types.js";
+import type { AudioFormat, ProviderId } from "../core/types.js";
 import { createDefaultRegistry } from "../mcp/server.js";
 
 export async function runDownloadCommand(options: {
   provider: ProviderId;
   trackId: string;
   out: string;
+  format?: AudioFormat;
   headed?: boolean;
   userDataDir?: string;
 }): Promise<void> {
@@ -27,7 +28,8 @@ export async function runDownloadCommand(options: {
     const result = await adapter.download(page, {
       provider: options.provider,
       trackId: options.trackId,
-      outputPath: options.out
+      outputPath: options.out,
+      format: options.format
     });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } finally {

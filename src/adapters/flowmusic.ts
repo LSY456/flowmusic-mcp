@@ -1,21 +1,26 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Page, Request } from "playwright-core";
-import { FlowMusicError } from "../core/errors.js";
+import { FlowMusicError, type ChargedStatus } from "../core/errors.js";
 import type {
+  AudioFormat,
   AuthSessionStatus,
+  CreditsInfo,
   DownloadTrackRequest,
   DownloadTrackResult,
+  GeneratedTrack,
   GenerateMusicRequest,
   GenerateMusicResult,
-  ProviderDescriptor
+  ProviderDescriptor,
+  TrackSummary
 } from "../core/types.js";
 import type { MusicProviderAdapter } from "./base.js";
 
 export const FLOW_MUSIC_BASE_URL = "https://www.flowmusic.app";
 
 /**
- * 经实机抓包（.probe-logs/flowmusic-2026-12-12T08-23-53-341Z.json）核实的接口路径。
+ * 经实机抓包与前端协议核实的 Flow Music 接口路径。
  */
 export const FLOW_MUSIC_ENDPOINTS = {
   authUser: "https://sb.flowmusic.app/auth/v1/user",
@@ -24,15 +29,157 @@ export const FLOW_MUSIC_ENDPOINTS = {
   models: "/__api/models",
   conversations: "/__api/conversations",
   conversationCreate: "/__api/conversation",
-  messageStream: (messageId: string) => `/__api/messages/${encodeURIComponent(messageId)}/stream`,
+  producerToolCall: "/__api/producer/tool-call",
+  messageStream: (jobId: string) => `/__api/messages/${encodeURIComponent(jobId)}/stream?last_id=0`,
   createSongStatus: (operationId: string) =>
     `/__api/audio-create-song-status/${encodeURIComponent(operationId)}`,
   clips: "/__api/clips",
-  downloadAudio: (clipId: string, format: "mp3" = "mp3") =>
+  authUserClips: (limit: number, offset: number) =>
+    `/__api/clips/auth-user?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`,
+  downloadAudio: (clipId: string, format: AudioFormat = "mp3") =>
     `/__api/download/audio/${encodeURIComponent(clipId)}?format=${format}`
 } as const;
 
 const SAFE_CLIP_ID_RE = /^[a-zA-Z0-9-]{8,64}$/;
+const INSTRUMENTAL_MARKER = "[Instrumental]";
+const LYRICS_UUID_NAMESPACE = "b8f9e3a1-7c2d-4f5e-9a8b-1c3d5e7f9a2b";
+const TERMINAL_OPERATION_STATUSES = new Set(["complete", "error", "flagged"]);
+const DEFAULT_POLL_INTERVAL_MS = 2_500;
+const DEFAULT_POLL_TIMEOUT_MS = 180_000;
+
+/**
+ * 使用纯 Node.js crypto 计算 RFC 4122 UUIDv5（与 Flow Music 前端 lyricsIdFromLyricsText 一致）。
+ */
+export function computeLyricsUuidV5(lyricsText: string, namespace = LYRICS_UUID_NAMESPACE): string {
+  const nsBytes = Buffer.from(namespace.replace(/-/g, ""), "hex");
+  const hash = crypto.createHash("sha1").update(nsBytes).update(Buffer.from(lyricsText, "utf8")).digest();
+  const bytes = Buffer.from(hash.subarray(0, 16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * 构造 POST /__api/producer/tool-call 的 audio__create_song 请求体。
+ */
+export function buildCreateSongToolCallPayload(request: GenerateMusicRequest): {
+  toolCallId: string;
+  payload: Record<string, unknown>;
+} {
+  const toolCallId = crypto.randomUUID();
+  let lyricsText = request.instrumental ? INSTRUMENTAL_MARKER : "";
+
+  if (request.durationSeconds && request.durationSeconds > 0) {
+    const mins = Math.floor(request.durationSeconds / 60);
+    const secs = Math.floor(request.durationSeconds % 60);
+    const endMarker = `[End - ${mins}:${String(secs).padStart(2, "0")}]`;
+    lyricsText = lyricsText ? `${lyricsText}\n${endMarker}` : endMarker;
+  }
+
+  const lyricsId =
+    lyricsText === INSTRUMENTAL_MARKER || lyricsText.trim() === ""
+      ? ""
+      : computeLyricsUuidV5(lyricsText);
+
+  const lyricsIdMap: Record<string, string> = {};
+  if (lyricsId && lyricsText) {
+    lyricsIdMap[lyricsId] = lyricsText;
+  }
+
+  const title = request.title?.trim() || "Untitled";
+
+  return {
+    toolCallId,
+    payload: {
+      conversation_id: null,
+      part: {
+        tool_name: "audio__create_song",
+        args: {
+          sound_prompt: request.prompt,
+          lyrics_id: lyricsId,
+          title
+        },
+        part_kind: "tool-call",
+        tool_call_id: toolCallId
+      },
+      client_context: {
+        selected_model: "producer",
+        lyrics_id_map: lyricsIdMap,
+        ghostwriter_version: "standard",
+        client_platform: "web"
+      }
+    }
+  };
+}
+
+export interface ParsedToolCallSse {
+  conversationId?: string;
+  clipId?: string;
+  operationId?: string;
+  title?: string;
+  toolReturnStatus?: string;
+  toolReturnMessage?: string;
+  error?: { type?: string; message?: string };
+}
+
+/**
+ * 解析 GET /__api/messages/<job_id>/stream?last_id=0 返回的 SSE 文本。
+ */
+export function parseToolCallSseEvents(rawSse: string): ParsedToolCallSse {
+  const result: ParsedToolCallSse = {};
+  const blocks = rawSse.split(/\r?\n\r?\n/);
+
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    let eventName = "message";
+    const dataLines: string[] = [];
+
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+
+    if (dataLines.length === 0) continue;
+    const rawData = dataLines.join("\n");
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    if (eventName === "conversation_id" && typeof parsed.id === "string") {
+      result.conversationId = parsed.id;
+    } else if (eventName === "error") {
+      result.error = {
+        type: typeof parsed.type === "string" ? parsed.type : undefined,
+        message: typeof parsed.message === "string" ? parsed.message : rawData
+      };
+    } else if (eventName === "message" && parsed.kind === "request" && Array.isArray(parsed.parts)) {
+      for (const rawPart of parsed.parts) {
+        if (!rawPart || typeof rawPart !== "object") continue;
+        const part = rawPart as Record<string, unknown>;
+        if (part.part_kind !== "tool-return") continue;
+
+        if (typeof part.content === "string") {
+          result.toolReturnMessage = part.content;
+        } else if (part.content && typeof part.content === "object") {
+          const content = part.content as Record<string, unknown>;
+          if (typeof content.clip_id === "string") result.clipId = content.clip_id;
+          if (typeof content.operation_id === "string") result.operationId = content.operation_id;
+          if (typeof content.title === "string") result.title = content.title;
+          if (typeof content.status === "string") result.toolReturnStatus = content.status;
+        }
+      }
+    }
+  }
+
+  return result;
+}
 
 /**
  * 从已打开的 Flow Music 页面内存中提取 Supabase Bearer 认证头。
@@ -143,24 +290,43 @@ function buildApiHeaders(authHeader: string | null): Record<string, string> {
   };
 }
 
+function inferAudioFormat(request: DownloadTrackRequest): AudioFormat {
+  if (request.format) return request.format;
+  return request.outputPath.toLowerCase().endsWith(".wav") ? "wav" : "mp3";
+}
+
+function determineChargedStatus(before: number | null, after: number | null): ChargedStatus {
+  if (before === null || after === null) return "maybe";
+  return after < before ? "yes" : "no";
+}
+
+function sanitizeFilenameSegment(raw: string): string {
+  const cleaned = raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim();
+  return cleaned.slice(0, 64) || "track";
+}
+
 /**
  * Google Flow Music (https://www.flowmusic.app) 适配器。
  *
- * 当前状态：
- * - checkAuth() / download() / getCredits()：已基于实机抓包与 Supabase Bearer 透传实现。
- * - generate()：已确认接口链路（POST /__api/conversation -> SSE stream ->
- *   GET /__api/audio-create-song-status/<op_id> -> GET /__api/download/audio/<clip_id>?format=mp3），
- *   仅待使用升级后的 `flowmusic probe` 补采 POST /__api/conversation 的请求体顶层字段后接入。
+ * 完整支持：
+ * - checkAuth() / getCredits() / listTracks()（零扣费只读）
+ * - generate()（直连 /__api/producer/tool-call + SSE + /__api/audio-create-song-status 轮询 + 可选自动下载）
+ * - download()（/__api/download/audio/<clip_id>?format=mp3|wav）
  */
 export class FlowMusicAdapter implements MusicProviderAdapter {
   readonly descriptor: ProviderDescriptor = {
     id: "flowmusic",
     name: "Google Flow Music",
     baseUrl: FLOW_MUSIC_BASE_URL,
-    protocolReady: false,
-    notes:
-      "checkAuth() and download() are wired to verified endpoints with Supabase Bearer pass-through; generate() awaits POST /__api/conversation request schema capture."
+    protocolReady: true,
+    notes: "Full end-to-end protocol wired (credits, history, generate via audio__create_song, and mp3/wav download)."
   };
+
+  private readonly pollIntervalMs: number;
+
+  constructor(options: { pollIntervalMs?: number } = {}) {
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  }
 
   async checkAuth(page: Page): Promise<AuthSessionStatus> {
     const authHeader = await resolveInMemoryAuthHeader(page);
@@ -198,8 +364,307 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
     };
   }
 
-  async getCredits(page: Page): Promise<Record<string, unknown>> {
+  async getCredits(page: Page): Promise<CreditsInfo> {
     const authHeader = await resolveInMemoryAuthHeader(page);
+    return this.fetchCreditsWithHeader(page, authHeader);
+  }
+
+  async listTracks(
+    page: Page,
+    options: { limit?: number; offset?: number } = {}
+  ): Promise<TrackSummary[]> {
+    const authHeader = await resolveInMemoryAuthHeader(page);
+    const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const url = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.authUserClips(limit, offset)}`;
+    const res = await page.context().request.get(url, {
+      headers: buildApiHeaders(authHeader),
+      timeout: 20_000
+    });
+
+    if (res.status() === 401 || res.status() === 403) {
+      throw new FlowMusicError({
+        code: "AUTH_REQUIRED",
+        message: `Flow Music history endpoint returned HTTP ${res.status()}.`,
+        charged: "no",
+        next_action: "Run `flowmusic auth login --provider flowmusic` to refresh your session."
+      });
+    }
+    if (!res.ok()) {
+      throw new FlowMusicError({
+        code: "TASK_FAILED",
+        message: `Failed to list Flow Music tracks (HTTP ${res.status()}).`,
+        charged: "no",
+        next_action: "Verify proxy connectivity with `flowmusic doctor` and retry."
+      });
+    }
+
+    const body = (await res.json()) as unknown;
+    const rawItems = Array.isArray(body)
+      ? body
+      : body && typeof body === "object" && Array.isArray((body as Record<string, unknown>).clips)
+        ? ((body as Record<string, unknown>).clips as unknown[])
+        : [];
+
+    const tracks: TrackSummary[] = [];
+    for (const item of rawItems) {
+      if (!item || typeof item !== "object") continue;
+      const clip = item as Record<string, unknown>;
+      if (typeof clip.id !== "string") continue;
+
+      const durationObj = clip.duration as Record<string, unknown> | undefined;
+      const parsedDuration =
+        durationObj && durationObj.value !== undefined && durationObj.value !== null
+          ? Number(durationObj.value)
+          : undefined;
+      const lyricsObj = clip.lyrics as Record<string, unknown> | undefined;
+      const lyricsVal = lyricsObj?.value as Record<string, unknown> | undefined;
+      const lyricsText = typeof lyricsVal?.text === "string" ? lyricsVal.text : undefined;
+      const opObj = clip.operation as Record<string, unknown> | undefined;
+
+      tracks.push({
+        trackId: clip.id,
+        provider: "flowmusic",
+        title: typeof clip.title === "string" && clip.title ? clip.title : "Untitled",
+        durationSeconds:
+          parsedDuration !== undefined && Number.isFinite(parsedDuration)
+            ? Math.round(parsedDuration * 100) / 100
+            : undefined,
+        createdAt: typeof clip.created_at === "string" ? clip.created_at : undefined,
+        soundPrompt: typeof opObj?.sound_prompt === "string" ? opObj.sound_prompt : undefined,
+        instrumental: lyricsText ? lyricsText.trim() === INSTRUMENTAL_MARKER : undefined,
+        conversationId: typeof opObj?.conversation_id === "string" ? opObj.conversation_id : undefined,
+        operationId: typeof clip.op_id === "string" ? clip.op_id : undefined,
+        audioUrl: typeof clip.audio_url === "string" ? clip.audio_url : undefined,
+        wavUrl: typeof clip.wav_url === "string" ? clip.wav_url : undefined
+      });
+    }
+
+    return tracks;
+  }
+
+  async generate(page: Page, request: GenerateMusicRequest): Promise<GenerateMusicResult> {
+    const authHeader = await resolveInMemoryAuthHeader(page);
+    if (!authHeader) {
+      throw new FlowMusicError({
+        code: "AUTH_REQUIRED",
+        message: "No active Flow Music session detected before generation.",
+        charged: "no",
+        next_action: "Run `flowmusic auth login --provider flowmusic` before generating music."
+      });
+    }
+
+    const headers = buildApiHeaders(authHeader);
+    const creditsBefore = await this.safeReadCreditsRemaining(page, authHeader);
+
+    // 1. 发起 audio__create_song 工具调用
+    const { payload } = buildCreateSongToolCallPayload(request);
+    const toolCallUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.producerToolCall}`;
+    const submitRes = await page.context().request.post(toolCallUrl, {
+      headers: { ...headers, "content-type": "application/json" },
+      data: payload,
+      timeout: 30_000
+    });
+
+    if (submitRes.status() === 401 || submitRes.status() === 403) {
+      throw new FlowMusicError({
+        code: "AUTH_REQUIRED",
+        message: `Flow Music generation rejected with HTTP ${submitRes.status()}.`,
+        charged: "no",
+        next_action: "Run `flowmusic auth login --provider flowmusic` and retry."
+      });
+    }
+
+    if (submitRes.status() === 429) {
+      throw new FlowMusicError({
+        code: "TASK_FAILED",
+        message: "Flow Music rate-limited the generation request (HTTP 429).",
+        charged: "no",
+        next_action: "Wait a moment and retry manually."
+      });
+    }
+
+    if (!submitRes.ok()) {
+      const errText = await submitRes.text().catch(() => "");
+      throw new FlowMusicError({
+        code: "TASK_FAILED",
+        message: `Flow Music tool-call submit failed with HTTP ${submitRes.status()}: ${errText.slice(0, 200)}`,
+        charged: "no",
+        next_action: "Inspect the prompt/parameters and retry manually."
+      });
+    }
+
+    const submitBody = (await submitRes.json()) as { job_id?: string };
+    const jobId = submitBody.job_id;
+    if (!jobId) {
+      throw new FlowMusicError({
+        code: "TASK_FAILED",
+        message: "Flow Music /__api/producer/tool-call did not return a job_id.",
+        charged: "maybe",
+        next_action: "Check `flowmusic history` to confirm whether a track was created."
+      });
+    }
+
+    // 2. 消费 SSE 流以获取 clip_id 与 operation_id
+    const streamUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.messageStream(jobId)}`;
+    const streamRes = await page.context().request.get(streamUrl, {
+      headers: { ...headers, accept: "text/event-stream" },
+      timeout: 120_000
+    });
+
+    if (!streamRes.ok()) {
+      const creditsAfter = await this.safeReadCreditsRemaining(page, authHeader);
+      throw new FlowMusicError({
+        code: "TASK_FAILED",
+        message: `Flow Music job stream failed with HTTP ${streamRes.status()} (jobId=${jobId}).`,
+        charged: determineChargedStatus(creditsBefore, creditsAfter),
+        next_action: "Run `flowmusic history` to verify whether a clip was created before retrying."
+      });
+    }
+
+    const sseText = await streamRes.text();
+    const parsedSse = parseToolCallSseEvents(sseText);
+
+    if (parsedSse.error || !parsedSse.clipId || !parsedSse.operationId) {
+      const creditsAfter = await this.safeReadCreditsRemaining(page, authHeader);
+      throw new FlowMusicError({
+        code: "TASK_FAILED",
+        message:
+          parsedSse.error?.message ||
+          parsedSse.toolReturnMessage ||
+          `Flow Music did not return clip_id/operation_id for job ${jobId}.`,
+        charged: determineChargedStatus(creditsBefore, creditsAfter),
+        next_action: "Check `flowmusic history` and `flowmusic credits`, then adjust your prompt if moderated."
+      });
+    }
+
+    // 3. 轮询 /__api/audio-create-song-status/<operation_id> 直到终态 ("complete" | "error" | "flagged")
+    const deadline = Date.now() + (request.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS);
+    const statusUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.createSongStatus(parsedSse.operationId)}`;
+    let finalClipId = parsedSse.clipId;
+
+    while (true) {
+      const statusRes = await page.context().request.get(statusUrl, {
+        headers,
+        timeout: 15_000
+      });
+
+      if (statusRes.ok()) {
+        const statusData = (await statusRes.json()) as {
+          status?: string;
+          clip_id?: string | null;
+          error_type?: string | null;
+          error_message?: string | null;
+        };
+
+        if (typeof statusData.clip_id === "string" && statusData.clip_id) {
+          finalClipId = statusData.clip_id;
+        }
+
+        if (statusData.status === "complete") {
+          break;
+        }
+
+        if (
+          (statusData.status && TERMINAL_OPERATION_STATUSES.has(statusData.status)) ||
+          statusData.error_message ||
+          statusData.error_type
+        ) {
+          const creditsAfter = await this.safeReadCreditsRemaining(page, authHeader);
+          throw new FlowMusicError({
+            code: "TASK_FAILED",
+            message: `Song generation ended with status="${statusData.status ?? "unknown"}" (${statusData.error_type ?? statusData.error_message ?? "no details"}).`,
+            charged: determineChargedStatus(creditsBefore, creditsAfter),
+            next_action: "Check `flowmusic credits` and `flowmusic history` before retrying with a simpler prompt."
+          });
+        }
+      }
+
+      if (Date.now() >= deadline) {
+        const creditsAfter = await this.safeReadCreditsRemaining(page, authHeader);
+        throw new FlowMusicError({
+          code: "TASK_FAILED",
+          message: `Timed out waiting for Flow Music operation ${parsedSse.operationId} (clipId=${finalClipId}).`,
+          charged: determineChargedStatus(creditsBefore, creditsAfter),
+          next_action: `Run \`flowmusic download --track-id ${finalClipId} --out ./track.mp3\` later once generation finishes.`
+        });
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
+    }
+
+    // 4. 补全元数据并在指定 outputPath / outputDir 时自动落盘
+    const track: GeneratedTrack = {
+      trackId: finalClipId,
+      provider: "flowmusic",
+      title: parsedSse.title || request.title || "Untitled",
+      operationId: parsedSse.operationId,
+      conversationId: parsedSse.conversationId
+    };
+
+    try {
+      const recent = await this.listTracks(page, { limit: 10, offset: 0 });
+      const matched = recent.find((item) => item.trackId === finalClipId);
+      if (matched) {
+        track.title = matched.title;
+        track.durationSeconds = matched.durationSeconds;
+      }
+    } catch {
+      // 元数据补全失败不影响已生成的音轨结果
+    }
+
+    const format: AudioFormat =
+      request.format ?? (request.outputPath?.toLowerCase().endsWith(".wav") ? "wav" : "mp3");
+    const targetPath =
+      request.outputPath ??
+      (request.outputDir
+        ? path.join(request.outputDir, `${sanitizeFilenameSegment(track.title ?? finalClipId)}-${finalClipId.slice(0, 8)}.${format}`)
+        : undefined);
+
+    if (targetPath) {
+      const downloaded = await this.downloadWithHeader(
+        page,
+        {
+          provider: "flowmusic",
+          trackId: finalClipId,
+          outputPath: targetPath,
+          format
+        },
+        authHeader
+      );
+      track.localPath = downloaded.outputPath;
+      track.mimeType = downloaded.mimeType;
+    }
+
+    const creditsAfter = await this.safeReadCreditsRemaining(page, authHeader);
+    const creditsUsed =
+      creditsBefore !== null && creditsAfter !== null
+        ? Math.max(0, creditsBefore - creditsAfter)
+        : undefined;
+
+    return {
+      provider: "flowmusic",
+      tracks: [track],
+      creditsUsed,
+      creditsRemaining: creditsAfter
+    };
+  }
+
+  async download(page: Page, request: DownloadTrackRequest): Promise<DownloadTrackResult> {
+    if (!SAFE_CLIP_ID_RE.test(request.trackId)) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `Invalid Flow Music clip/track ID: "${request.trackId}".`,
+        charged: "no",
+        next_action: "Pass a valid Flow Music clip UUID (e.g. 85860a08-1e7e-44a8-b547-aba559f0e08f)."
+      });
+    }
+
+    const authHeader = await resolveInMemoryAuthHeader(page);
+    return this.downloadWithHeader(page, request, authHeader);
+  }
+
+  private async fetchCreditsWithHeader(page: Page, authHeader: string | null): Promise<CreditsInfo> {
     const creditsUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.billingCredits}`;
     const res = await page.context().request.get(creditsUrl, {
       headers: buildApiHeaders(authHeader),
@@ -222,37 +687,35 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
         next_action: "Verify proxy connectivity with `flowmusic doctor` and retry."
       });
     }
-    return (await res.json()) as Record<string, unknown>;
+
+    const json = (await res.json()) as Record<string, unknown>;
+    const data = json.data as Record<string, unknown> | undefined;
+    const remaining =
+      typeof data?.credits_remaining === "number" ? data.credits_remaining : null;
+
+    return {
+      provider: "flowmusic",
+      creditsRemaining: remaining,
+      raw: data ? { credits_remaining: remaining } : undefined
+    };
   }
 
-  async generate(_page: Page, request: GenerateMusicRequest): Promise<GenerateMusicResult> {
-    // TODO(probe): 仅差补采 POST /__api/conversation 的脱敏请求体顶层字段（现已支持 requestJsonTopLevel），
-    // 补采后即可串联已核实的：
-    // 1. POST /__api/conversation -> { job_id }
-    // 2. GET /__api/messages/<id>/stream?last_id=0&tool_progress=true (SSE)
-    // 3. GET /__api/audio-create-song-status/<operation_id> -> { status, clip_id }
-    // 4. download() -> GET /__api/download/audio/<clip_id>?format=mp3
-    throw new FlowMusicError({
-      code: "ADAPTER_NOT_IMPLEMENTED",
-      message: `Flow Music generate() awaits POST /__api/conversation request body capture (prompt length=${request.prompt.length}).`,
-      charged: "no",
-      next_action:
-        "Run `flowmusic probe --provider flowmusic` once more to capture requestJsonTopLevel for POST /__api/conversation."
-    });
-  }
-
-  async download(page: Page, request: DownloadTrackRequest): Promise<DownloadTrackResult> {
-    if (!SAFE_CLIP_ID_RE.test(request.trackId)) {
-      throw new FlowMusicError({
-        code: "INVALID_CONFIG",
-        message: `Invalid Flow Music clip/track ID: "${request.trackId}".`,
-        charged: "no",
-        next_action: "Pass a valid Flow Music clip UUID (e.g. 85860a08-1e7e-44a8-b547-aba559f0e08f)."
-      });
+  private async safeReadCreditsRemaining(page: Page, authHeader: string | null): Promise<number | null> {
+    try {
+      const info = await this.fetchCreditsWithHeader(page, authHeader);
+      return info.creditsRemaining;
+    } catch {
+      return null;
     }
+  }
 
-    const authHeader = await resolveInMemoryAuthHeader(page);
-    const downloadUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.downloadAudio(request.trackId, "mp3")}`;
+  private async downloadWithHeader(
+    page: Page,
+    request: DownloadTrackRequest,
+    authHeader: string | null
+  ): Promise<DownloadTrackResult> {
+    const format = inferAudioFormat(request);
+    const downloadUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.downloadAudio(request.trackId, format)}`;
     const res = await page.context().request.get(downloadUrl, {
       headers: buildApiHeaders(authHeader),
       timeout: 60_000
@@ -296,7 +759,7 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       trackId: request.trackId,
       outputPath: resolvedOutput,
       bytesWritten: buffer.byteLength,
-      mimeType: contentType.split(";")[0]?.trim() || "audio/mpeg"
+      mimeType: contentType.split(";")[0]?.trim() || (format === "wav" ? "audio/wav" : "audio/mpeg")
     };
   }
 }

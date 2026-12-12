@@ -1,18 +1,28 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { runAuthLogin, runAuthStatus } from "./commands/auth.js";
+import { runCreditsCommand } from "./commands/credits.js";
 import { runDoctor } from "./commands/doctor.js";
 import { runDownloadCommand } from "./commands/download.js";
+import { runGenerateCommand } from "./commands/generate.js";
+import { runHistoryCommand } from "./commands/history.js";
 import { runMcpCommand } from "./commands/mcp.js";
 import { runProbe } from "./commands/probe.js";
 import { isFlowMusicError } from "./core/errors.js";
-import type { ProviderId } from "./core/types.js";
+import type { AudioFormat, ProviderId } from "./core/types.js";
 
 function parseProvider(value: string): ProviderId {
   if (value === "flowmusic" || value === "gemini-music") {
     return value;
   }
   throw new Error(`Unsupported provider "${value}". Use "flowmusic" or "gemini-music".`);
+}
+
+function parseFormat(value: string): AudioFormat {
+  if (value === "mp3" || value === "wav") {
+    return value;
+  }
+  throw new Error(`Unsupported format "${value}". Use "mp3" or "wav".`);
 }
 
 const program = new Command();
@@ -28,7 +38,6 @@ program
   .option("--json", "Output report as JSON", false)
   .option("--no-spend", "Evaluate config with --no-spend enabled")
   .action(async (opts: { json: boolean; spend: boolean }) => {
-    // Commander maps --no-spend to opts.spend === false
     const report = await runDoctor({ json: opts.json, noSpend: opts.spend === false });
     if (!report.ok) {
       process.exitCode = 1;
@@ -57,6 +66,105 @@ authCmd
   });
 
 program
+  .command("credits")
+  .description("Check remaining credits for a provider (zero credit cost)")
+  .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
+  .option("--headed", "Show browser window during check", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .action(async (opts: { provider: ProviderId; headed: boolean; userDataDir?: string }) => {
+    await runCreditsCommand(opts);
+  });
+
+program
+  .command("history")
+  .description("List recent generated tracks and clip IDs (zero credit cost)")
+  .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
+  .option("-l, --limit <n>", "Maximum number of tracks to list", (v) => Number(v), 20)
+  .option("--offset <n>", "Pagination offset", (v) => Number(v), 0)
+  .option("--headed", "Show browser window during fetch", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .action(
+    async (opts: {
+      provider: ProviderId;
+      limit: number;
+      offset: number;
+      headed: boolean;
+      userDataDir?: string;
+    }) => {
+      await runHistoryCommand(opts);
+    }
+  );
+
+program
+  .command("generate")
+  .description("Generate music via Flow Music (protected by BudgetGuard and non-retrying serial queue)")
+  .requiredOption("--prompt <text>", "Musical style/mood/instrumentation prompt")
+  .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
+  .option("--title <title>", "Optional track title")
+  .option("--duration <seconds>", "Optional target track duration in seconds", (v) => Number(v))
+  .option("--instrumental", "Request instrumental-only track", false)
+  .option("-o, --out <file>", "Optional local file path to auto-download the generated track")
+  .option("--out-dir <dir>", "Optional directory to auto-download the generated track")
+  .option("-f, --format <format>", "Download format: mp3 | wav", parseFormat)
+  .option("--estimated-credits <n>", "Estimated credit cost for BudgetGuard check", (v) => Number(v), 1)
+  .option("--no-spend", "Block credit-spending execution")
+  .option("--headed", "Show browser window during generation", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .action(
+    async (opts: {
+      provider: ProviderId;
+      prompt: string;
+      title?: string;
+      duration?: number;
+      instrumental: boolean;
+      out?: string;
+      outDir?: string;
+      format?: AudioFormat;
+      estimatedCredits: number;
+      spend: boolean;
+      headed: boolean;
+      userDataDir?: string;
+    }) => {
+      await runGenerateCommand({
+        provider: opts.provider,
+        prompt: opts.prompt,
+        title: opts.title,
+        duration: opts.duration,
+        instrumental: opts.instrumental,
+        out: opts.out,
+        outDir: opts.outDir,
+        format: opts.format,
+        estimatedCredits: opts.estimatedCredits,
+        noSpend: opts.spend === false,
+        headed: opts.headed,
+        userDataDir: opts.userDataDir
+      });
+    }
+  );
+
+program
+  .command("download")
+  .description("Download an existing generated track to a local audio file (zero credit cost)")
+  .requiredOption("-t, --track-id <id>", "Track / clip UUID to download")
+  .requiredOption("-o, --out <file>", "Destination local file path (e.g. ./track.mp3 or ./track.wav)")
+  .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
+  .option("-f, --format <format>", "Audio format: mp3 | wav (inferred from --out extension if omitted)", parseFormat)
+  .option("--headed", "Show browser window during download", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .action(
+    async (opts: {
+      provider: ProviderId;
+      trackId: string;
+      out: string;
+      format?: AudioFormat;
+      headed: boolean;
+      userDataDir?: string;
+    }) => {
+      await runDownloadCommand(opts);
+    }
+  );
+
+program
   .command("probe")
   .description("Capture sanitized network requests and audio download hints into ./.probe-logs/")
   .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
@@ -71,26 +179,6 @@ program
       userDataDir: opts.userDataDir
     });
   });
-
-program
-  .command("download")
-  .description("Download an existing generated track to a local audio file (zero credit cost)")
-  .requiredOption("-t, --track-id <id>", "Track / clip UUID to download")
-  .requiredOption("-o, --out <file>", "Destination local file path (e.g. ./track.mp3)")
-  .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
-  .option("--headed", "Show browser window during download", false)
-  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
-  .action(
-    async (opts: {
-      provider: ProviderId;
-      trackId: string;
-      out: string;
-      headed: boolean;
-      userDataDir?: string;
-    }) => {
-      await runDownloadCommand(opts);
-    }
-  );
 
 program
   .command("mcp")
