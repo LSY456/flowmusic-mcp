@@ -1,0 +1,101 @@
+# flowmusic-mcp
+
+> **非官方声明（Unofficial Notice）**：`flowmusic-mcp` 是独立开源社区项目，与 Google、Google DeepMind、Flow Music 或 Gemini 无任何官方关联、背书或合作关系。请严格遵守目标服务的使用条款，并妥善保管个人登录态。
+
+通过本机已安装的 Chrome / Edge（基于 `playwright-core` CDP 协议）接入 **Google Flow Music** (`https://www.flowmusic.app`) 与 **Gemini Music** (`https://gemini.google.com/music`) 的 Lyria 3.5 网页音乐生成与本地下载能力，提供 CLI 与 MCP Server 两种形态，方便与 `gflow-cli` 协同完成视频配乐。
+
+## 核心特性
+
+- **零本地 C++ 编译依赖**：纯 Node.js 22+ ESM + TypeScript，跨 Windows / macOS / Linux `npx -y flowmusic-mcp` 开箱即用。
+- **复用本机 Chrome / Edge**：使用 `playwright-core` 连接本机浏览器与独立持久化 `--user-data-dir`，不自动下载 150MB Chromium。
+- **统一代理链路**：优先读取 `FLOW_MUSIC_PROXY`，依次回退 `GFLOW_CLI_BROWSER_PROXY`、`HTTPS_PROXY`，确保浏览器与页面所有网络请求统一走代理。
+- **积分与并发安全**：
+  - 单 Worker 串行队列，`billed: true` 任务**严禁自动重试**。
+  - 结构化错误包含 `code`、`charged: "yes" | "no" | "maybe"`、`next_action`。
+  - 支持 `--no-spend`（不注册任何消耗积分的 MCP 工具）与 `FLOW_MUSIC_MAX_CREDITS` 单次积分上限保护。
+- **脱敏协议探针**：内置 `flowmusic probe`，自动将脱敏后的网络请求与音频下载特征记录到 `./.probe-logs/`（不记录 Cookie/Token）。
+
+## 快速开始
+
+```bash
+npm install
+npm run build
+```
+
+### 1. 环境诊断
+
+```bash
+npx flowmusic doctor
+```
+
+### 2. 登录持久化浏览器 Profile
+
+```bash
+# Windows PowerShell 示例
+$env:FLOW_MUSIC_PROXY="http://127.0.0.1:7897"
+npx flowmusic auth login --provider flowmusic
+```
+
+### 3. 采集真实协议（脱敏）
+
+```bash
+npx flowmusic probe --provider flowmusic
+npx flowmusic probe --provider gemini-music
+```
+
+探针日志保存在 `./.probe-logs/`，默认已加入 `.gitignore` 与 `.npmignore`。
+
+## 环境变量
+
+| 变量名 | 说明 | 默认值 |
+| :--- | :--- | :--- |
+| `FLOW_MUSIC_PROXY` | 浏览器与网络请求代理（最高优先级） | 无 |
+| `GFLOW_CLI_BROWSER_PROXY` | 代理回退（兼容 `gflow-cli`） | 无 |
+| `HTTPS_PROXY` | 代理回退 | 无 |
+| `FLOW_MUSIC_USER_DATA_DIR` | 持久化 Chrome Profile 目录 | `~/.flowmusic-mcp/chrome-profile` |
+| `FLOW_MUSIC_CHROME_PATH` | 手动指定本机 Chrome/Edge 可执行文件路径 | 自动探测 |
+| `FLOW_MUSIC_MAX_CREDITS` | 单次生成允许消耗的最大积分数 | `10` |
+| `FLOW_MUSIC_NO_SPEND` | 设为 `1`/`true` 时禁用所有消耗积分工具 | `false` |
+
+## MCP 客户端配置示例
+
+### Antigravity / Cursor / Claude Desktop
+
+```json
+{
+  "mcpServers": {
+    "flowmusic": {
+      "command": "npx",
+      "args": ["-y", "flowmusic-mcp", "mcp"],
+      "env": {
+        "FLOW_MUSIC_PROXY": "http://127.0.0.1:7897",
+        "FLOW_MUSIC_MAX_CREDITS": "10"
+      }
+    }
+  }
+}
+```
+
+只读 / 禁扣费安全模式（追加 `--no-spend`）：
+
+```json
+{
+  "mcpServers": {
+    "flowmusic-readonly": {
+      "command": "npx",
+      "args": ["-y", "flowmusic-mcp", "mcp", "--no-spend"],
+      "env": {
+        "FLOW_MUSIC_PROXY": "http://127.0.0.1:7897"
+      }
+    }
+  }
+}
+```
+
+## 开发与测试
+
+```bash
+npm run typecheck
+npm run build
+npm test
+```

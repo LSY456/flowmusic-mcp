@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.probe-logs/
+.chrome-profile/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
+test.txt

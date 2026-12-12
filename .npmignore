@@ -1,0 +1,9 @@
+src/
+tests/
+.probe-logs/
+.chrome-profile/
+tsconfig.json
+vitest.config.ts
+*.log
+.env
+.env.*

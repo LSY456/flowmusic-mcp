@@ -1,0 +1,62 @@
+import type { Page } from "playwright-core";
+import { FlowMusicError } from "../core/errors.js";
+import type {
+  AuthSessionStatus,
+  DownloadTrackRequest,
+  DownloadTrackResult,
+  GenerateMusicRequest,
+  GenerateMusicResult,
+  ProviderDescriptor,
+  ProviderId
+} from "../core/types.js";
+
+/**
+ * 音乐站点适配器统一契约。
+ *
+ * 所有站点实现必须遵守：
+ * 1. 不在未实机抓包前硬编码或猜测 Google 内部私有接口或 DOM 选择器。
+ * 2. 任何网络动作通过传入的 Playwright Page 执行，自动复用统一代理与持久化登录态。
+ */
+export interface MusicProviderAdapter {
+  readonly descriptor: ProviderDescriptor;
+
+  /**
+   * 检查当前浏览器持久化上下文是否已登录目标站点。
+   */
+  checkAuth(page: Page): Promise<AuthSessionStatus>;
+
+  /**
+   * 触发 Lyria 3.5 音乐生成（由上层 BudgetGuard 与 SerialTaskQueue 保护）。
+   */
+  generate(page: Page, request: GenerateMusicRequest): Promise<GenerateMusicResult>;
+
+  /**
+   * 下载已生成音轨到本地路径（不触发新扣费）。
+   */
+  download(page: Page, request: DownloadTrackRequest): Promise<DownloadTrackResult>;
+}
+
+export class ProviderRegistry {
+  private readonly adapters = new Map<ProviderId, MusicProviderAdapter>();
+
+  register(adapter: MusicProviderAdapter): void {
+    this.adapters.set(adapter.descriptor.id, adapter);
+  }
+
+  get(id: ProviderId): MusicProviderAdapter {
+    const adapter = this.adapters.get(id);
+    if (!adapter) {
+      throw new FlowMusicError({
+        code: "PROVIDER_NOT_FOUND",
+        message: `Unknown music provider: "${id}".`,
+        charged: "no",
+        next_action: `Use one of the supported providers: ${Array.from(this.adapters.keys()).join(", ")}.`
+      });
+    }
+    return adapter;
+  }
+
+  listDescriptors(): ProviderDescriptor[] {
+    return Array.from(this.adapters.values()).map((adapter) => ({ ...adapter.descriptor }));
+  }
+}

@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import { resolveRuntimeConfig } from "../src/config/env.js";
+import { createFlowMusicMcpServer } from "../src/mcp/server.js";
+import { ALL_TOOL_METADATA, selectToolsForMode } from "../src/mcp/tools.js";
+
+describe("MCP tool registration & --no-spend filtering", () => {
+  it("registers credit-spending tools when noSpend is false", () => {
+    const config = resolveRuntimeConfig({ noSpend: false }, {});
+    const { registeredTools } = createFlowMusicMcpServer(config);
+
+    expect(registeredTools).toContain("flowmusic_generate");
+    expect(registeredTools).toContain("flowmusic_doctor");
+    expect(registeredTools).toContain("flowmusic_list_providers");
+    expect(registeredTools).toContain("flowmusic_queue_status");
+    expect(registeredTools).toContain("flowmusic_download");
+  });
+
+  it("omits all credit-spending tools when --no-spend is enabled", () => {
+    const config = resolveRuntimeConfig({ noSpend: true }, {});
+    const { registeredTools } = createFlowMusicMcpServer(config);
+
+    const spendingTools = ALL_TOOL_METADATA.filter((t) => t.spendsCredits).map((t) => t.name);
+    for (const toolName of spendingTools) {
+      expect(registeredTools).not.toContain(toolName);
+    }
+
+    expect(registeredTools).toContain("flowmusic_doctor");
+    expect(registeredTools).toContain("flowmusic_list_providers");
+    expect(registeredTools).toContain("flowmusic_queue_status");
+    expect(registeredTools).toContain("flowmusic_download");
+    expect(selectToolsForMode(true).every((t) => !t.spendsCredits)).toBe(true);
+  });
+});
