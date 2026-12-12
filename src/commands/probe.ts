@@ -5,6 +5,7 @@ import type { Page, Response } from "playwright-core";
 import { launchPersistentBrowser } from "../browser/chrome.js";
 import {
   detectDownloadHint,
+  extractRpcIds,
   extractSafeHeaderKeys,
   sanitizeUrl,
   summarizeJsonTopLevel,
@@ -47,6 +48,7 @@ function attachPageProbe(page: Page, entries: SanitizedProbeEntry[]): void {
         }
 
         const sanitized = sanitizeUrl(rawUrl);
+        const rpcids = extractRpcIds(rawUrl);
         let requestJsonTopLevel: Record<string, string> | string | null = null;
         const postData = request.postData();
         if (postData && postData.length <= MAX_BODY_INSPECT_BYTES) {
@@ -76,6 +78,7 @@ function attachPageProbe(page: Page, entries: SanitizedProbeEntry[]): void {
           url: sanitized.url,
           host: sanitized.host,
           pathname: sanitized.pathname,
+          rpcids,
           status: response.status(),
           resourceType,
           contentType,
@@ -92,7 +95,10 @@ function attachPageProbe(page: Page, entries: SanitizedProbeEntry[]): void {
 
         if (downloadHint.isLikelyAudio || resourceType === "fetch" || resourceType === "xhr") {
           const tag = downloadHint.isLikelyAudio ? "[AUDIO]" : `[${resourceType.toUpperCase()}]`;
-          process.stdout.write(`  ${tag} ${entry.status} ${entry.method} ${entry.host}${entry.pathname}\n`);
+          const rpcSuffix = entry.rpcids ? ` [rpcids=${entry.rpcids}]` : "";
+          process.stdout.write(
+            `  ${tag} ${entry.status} ${entry.method} ${entry.host}${entry.pathname}${rpcSuffix}\n`
+          );
         }
       } catch {
         // 单条响应处理异常不应中断抓包会话

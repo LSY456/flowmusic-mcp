@@ -52,6 +52,16 @@ npx flowmusic generate `
   --duration 30 `
   --out-dir ./bgm-output
 
+# 切换到 Gemini Music（Lyria 3.5）引擎生成并自动下载
+npx flowmusic auth status --provider gemini-music
+npx flowmusic generate `
+  --provider gemini-music `
+  --title "Sci-Fi Intro" `
+  --bgm-preset cinematic `
+  --prompt "atmospheric synth strings and gentle pulse" `
+  --duration 30 `
+  --out-dir ./bgm-output
+
 # 若生成途中超时或中断，先用本地账本找回已生成的音轨（零积分消耗，避免重复扣费）
 npx flowmusic recover --provider flowmusic --download-dir ./bgm-output
 ```

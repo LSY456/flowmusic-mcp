@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   detectDownloadHint,
+  extractRpcIds,
   extractSafeHeaderKeys,
   sanitizeUrl,
   summarizeJsonTopLevel
@@ -77,5 +78,12 @@ describe("Probe network sanitizer", () => {
         null
       ).isLikelyAudio
     ).toBe(false);
+  });
+
+  it("extracts rpcids query param from Google batchexecute URLs", () => {
+    expect(
+      extractRpcIds("https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=ESY5D&rt=c")
+    ).toBe("ESY5D");
+    expect(extractRpcIds("https://www.flowmusic.app/__api/models")).toBeNull();
   });
 });
