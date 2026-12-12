@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.1.0] - Unreleased
+
+First public release.
+
+### Added
+- CLI commands: `auth login|status`, `doctor`, `probe`, `credits`, `history`, `generate`, `download`, `recover`, `mcp`.
+- MCP tools: `flowmusic_list_providers`, `flowmusic_doctor`, `flowmusic_credits`, `flowmusic_list_tracks`, `flowmusic_generate`, `flowmusic_download`, `flowmusic_recover`, `flowmusic_queue_status`.
+- Flow Music adapter: credits, history, generation (5 credits per song) and MP3/WAV download.
+- Gemini Music adapter: generation and MP3 download through the Gemini web UI.
+- Billing safety: single-worker serial queue with no automatic retry for billed tasks, `FLOW_MUSIC_MAX_CREDITS` cap, `--no-spend` mode that does not register spending tools.
+- Local job ledger (`~/.flowmusic-mcp/jobs.jsonl`) with atomic compaction and `recover` to avoid paying twice.
+- `gflowAudio` output block for handoff to `gflow-cli`, plus BGM presets.
+- Browser session pool with idle reuse (`FLOW_MUSIC_BROWSER_IDLE_MS`).
+- Proxy support (`FLOW_MUSIC_PROXY` > `GFLOW_CLI_BROWSER_PROXY` > `HTTPS_PROXY`) with credential redaction.
+- Output path validation and optional `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` sandbox.
+- CI on Ubuntu, Windows and macOS (Node 22, plus Node 24 on Ubuntu).
+
+### Known limitations
+- Both integrations rely on private web endpoints and DOM selectors that may change without notice.
+- Gemini Music ignores `--duration`; a 30 s request returned a 62 s track in live testing.
