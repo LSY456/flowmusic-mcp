@@ -1,6 +1,11 @@
+import type { ChargedStatus } from "./errors.js";
+
 export type ProviderId = "flowmusic" | "gemini-music";
 
 export type AudioFormat = "mp3" | "wav";
+
+/** 面向视频配乐的常用风格预设 */
+export type BgmPresetId = "vlog" | "cinematic" | "upbeat" | "ambient";
 
 export interface ProviderDescriptor {
   id: ProviderId;
@@ -30,10 +35,25 @@ export interface TrackSummary {
   wavUrl?: string;
 }
 
+/**
+ * 与 gflow-cli（如 gflow_video_assemble / gflow_movie_run）直接对接的音频交接字段。
+ */
+export interface GflowAudioHandoff {
+  audioPath: string;
+  trackId: string;
+  title: string;
+  format: AudioFormat;
+  mimeType: string;
+  durationSeconds?: number;
+  instrumental?: boolean;
+  provider: ProviderId;
+}
+
 export interface GenerateMusicRequest {
   provider: ProviderId;
   prompt: string;
   title?: string;
+  bgmPreset?: BgmPresetId;
   durationSeconds?: number;
   instrumental?: boolean;
   outputDir?: string;
@@ -52,6 +72,7 @@ export interface GeneratedTrack {
   durationSeconds?: number;
   operationId?: string;
   conversationId?: string;
+  instrumental?: boolean;
 }
 
 export interface GenerateMusicResult {
@@ -59,6 +80,7 @@ export interface GenerateMusicResult {
   tracks: GeneratedTrack[];
   creditsUsed?: number;
   creditsRemaining?: number | null;
+  gflowAudio?: GflowAudioHandoff;
 }
 
 export interface DownloadTrackRequest {
@@ -74,6 +96,7 @@ export interface DownloadTrackResult {
   outputPath: string;
   bytesWritten: number;
   mimeType?: string;
+  gflowAudio?: GflowAudioHandoff;
 }
 
 export interface AuthSessionStatus {
@@ -103,4 +126,33 @@ export interface QueueSnapshot {
   completedCount: number;
   failedCount: number;
   recentHistory: QueueTaskRecord[];
+}
+
+export type JobLedgerStatus = "submitted" | "succeeded" | "failed" | "recovered";
+
+export interface JobLedgerRecord {
+  jobKey: string;
+  provider: ProviderId;
+  status: JobLedgerStatus;
+  prompt: string;
+  title: string;
+  instrumental: boolean;
+  estimatedCredits: number;
+  createdAt: string;
+  updatedAt: string;
+  trackId?: string;
+  operationId?: string;
+  conversationId?: string;
+  localPath?: string;
+  creditsUsed?: number;
+  errorCode?: string;
+  errorMessage?: string;
+  charged?: ChargedStatus;
+}
+
+export interface RecoverCandidate {
+  job: JobLedgerRecord;
+  matchedTrack: TrackSummary;
+  matchReason: "track_id" | "operation_id" | "title_and_time";
+  downloadedPath?: string;
 }

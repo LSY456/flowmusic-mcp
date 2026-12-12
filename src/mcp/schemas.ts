@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK } from "../config/env.js";
 
 export const ProviderIdSchema = z.enum(["flowmusic", "gemini-music"]);
 export const AudioFormatSchema = z.enum(["mp3", "wav"]);
+export const BgmPresetSchema = z.enum(["vlog", "cinematic", "upbeat", "ambient"]);
 
 export const DoctorInputShape = {};
 export const ListProvidersInputShape = {};
@@ -17,20 +19,38 @@ export const ListTracksInputShape = {
   offset: z.number().int().min(0).default(0).describe("Pagination offset")
 };
 
+export const RecoverInputShape = {
+  provider: ProviderIdSchema.default("flowmusic").describe("Target music provider"),
+  limit: z.number().int().min(1).max(100).default(30).describe("Remote track history limit to inspect"),
+  downloadDir: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional directory to auto-download recovered tracks without overwriting existing files"),
+  format: AudioFormatSchema.default("mp3").describe("Audio format when downloadDir is provided: mp3 or wav")
+};
+
 export const GenerateMusicInputShape = {
   provider: ProviderIdSchema.default("flowmusic").describe("Target music provider: flowmusic or gemini-music"),
   prompt: z.string().min(1).max(2000).describe("Music generation prompt describing style, mood, instruments, and tempo"),
   title: z.string().min(1).max(120).optional().describe("Optional track title"),
+  bgmPreset: BgmPresetSchema.optional().describe("Optional video BGM preset: vlog, cinematic, upbeat, or ambient"),
   durationSeconds: z.number().int().min(5).max(300).optional().describe("Target track duration in seconds"),
-  instrumental: z.boolean().default(false).describe("Whether to request instrumental-only output"),
-  outputDir: z.string().min(1).optional().describe("Local directory for auto-downloaded audio"),
+  instrumental: z.boolean().optional().describe("Whether to request instrumental-only output"),
+  outputDir: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Local directory for auto-downloaded audio (unique non-overwriting filename)"),
   outputPath: z.string().min(1).optional().describe("Explicit local file path for auto-downloaded audio"),
   format: AudioFormatSchema.optional().describe("Audio format when auto-downloading: mp3 or wav"),
   estimatedCredits: z
     .number()
     .nonnegative()
-    .default(1)
-    .describe("Estimated credits for this request, validated against FLOW_MUSIC_MAX_CREDITS")
+    .default(DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK)
+    .describe(
+      `Estimated credits for this request (default ${DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK}), validated against FLOW_MUSIC_MAX_CREDITS`
+    )
 };
 
 export const DownloadTrackInputShape = {

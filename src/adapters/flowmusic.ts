@@ -3,6 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Page, Request } from "playwright-core";
 import { FlowMusicError, type ChargedStatus } from "../core/errors.js";
+import {
+  applyBgmPreset,
+  buildGflowAudioHandoff,
+  resolveUniqueAudioOutputPath
+} from "../core/media.js";
 import type {
   AudioFormat,
   AuthSessionStatus,
@@ -68,7 +73,8 @@ export function buildCreateSongToolCallPayload(request: GenerateMusicRequest): {
   payload: Record<string, unknown>;
 } {
   const toolCallId = crypto.randomUUID();
-  let lyricsText = request.instrumental ? INSTRUMENTAL_MARKER : "";
+  const prepared = applyBgmPreset(request.prompt, request.bgmPreset, request.instrumental);
+  let lyricsText = prepared.instrumental ? INSTRUMENTAL_MARKER : "";
 
   if (request.durationSeconds && request.durationSeconds > 0) {
     const mins = Math.floor(request.durationSeconds / 60);
@@ -96,7 +102,7 @@ export function buildCreateSongToolCallPayload(request: GenerateMusicRequest): {
       part: {
         tool_name: "audio__create_song",
         args: {
-          sound_prompt: request.prompt,
+          sound_prompt: prepared.prompt,
           lyrics_id: lyricsId,
           title
         },
@@ -298,11 +304,6 @@ function inferAudioFormat(request: DownloadTrackRequest): AudioFormat {
 function determineChargedStatus(before: number | null, after: number | null): ChargedStatus {
   if (before === null || after === null) return "maybe";
   return after < before ? "yes" : "no";
-}
-
-function sanitizeFilenameSegment(raw: string): string {
-  const cleaned = raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim();
-  return cleaned.slice(0, 64) || "track";
 }
 
 /**
@@ -594,12 +595,14 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
     }
 
     // 4. 补全元数据并在指定 outputPath / outputDir 时自动落盘
+    const prepared = applyBgmPreset(request.prompt, request.bgmPreset, request.instrumental);
     const track: GeneratedTrack = {
       trackId: finalClipId,
       provider: "flowmusic",
       title: parsedSse.title || request.title || "Untitled",
       operationId: parsedSse.operationId,
-      conversationId: parsedSse.conversationId
+      conversationId: parsedSse.conversationId,
+      instrumental: prepared.instrumental
     };
 
     try {
@@ -615,12 +618,15 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
 
     const format: AudioFormat =
       request.format ?? (request.outputPath?.toLowerCase().endsWith(".wav") ? "wav" : "mp3");
-    const targetPath =
-      request.outputPath ??
-      (request.outputDir
-        ? path.join(request.outputDir, `${sanitizeFilenameSegment(track.title ?? finalClipId)}-${finalClipId.slice(0, 8)}.${format}`)
-        : undefined);
+    const targetPath = resolveUniqueAudioOutputPath({
+      outputPath: request.outputPath,
+      outputDir: request.outputDir,
+      title: track.title,
+      trackId: finalClipId,
+      format
+    });
 
+    let gflowAudio;
     if (targetPath) {
       const downloaded = await this.downloadWithHeader(
         page,
@@ -634,6 +640,16 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       );
       track.localPath = downloaded.outputPath;
       track.mimeType = downloaded.mimeType;
+      gflowAudio = buildGflowAudioHandoff({
+        audioPath: downloaded.outputPath,
+        trackId: finalClipId,
+        title: track.title,
+        format,
+        mimeType: downloaded.mimeType,
+        durationSeconds: track.durationSeconds,
+        instrumental: track.instrumental,
+        provider: "flowmusic"
+      });
     }
 
     const creditsAfter = await this.safeReadCreditsRemaining(page, authHeader);
@@ -646,7 +662,8 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       provider: "flowmusic",
       tracks: [track],
       creditsUsed,
-      creditsRemaining: creditsAfter
+      creditsRemaining: creditsAfter,
+      ...(gflowAudio ? { gflowAudio } : {})
     };
   }
 
@@ -754,12 +771,22 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
     fs.mkdirSync(path.dirname(resolvedOutput), { recursive: true });
     fs.writeFileSync(resolvedOutput, buffer);
 
+    const mimeType =
+      contentType.split(";")[0]?.trim() || (format === "wav" ? "audio/wav" : "audio/mpeg");
+
     return {
       provider: "flowmusic",
       trackId: request.trackId,
       outputPath: resolvedOutput,
       bytesWritten: buffer.byteLength,
-      mimeType: contentType.split(";")[0]?.trim() || (format === "wav" ? "audio/wav" : "audio/mpeg")
+      mimeType,
+      gflowAudio: buildGflowAudioHandoff({
+        audioPath: resolvedOutput,
+        trackId: request.trackId,
+        format,
+        mimeType,
+        provider: "flowmusic"
+      })
     };
   }
 }

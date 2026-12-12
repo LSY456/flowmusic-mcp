@@ -1,10 +1,18 @@
+import crypto from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ProviderRegistry } from "../adapters/base.js";
 import { detectLocalBrowser, launchPersistentBrowser } from "../browser/chrome.js";
 import type { RuntimeConfig } from "../config/env.js";
 import type { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError, isFlowMusicError, toFlowMusicError } from "../core/errors.js";
+import {
+  appendJobRecord,
+  findUnfinishedBilledJobs,
+  matchRecoverableTracks
+} from "../core/ledger.js";
+import { applyBgmPreset, resolveUniqueAudioOutputPath } from "../core/media.js";
 import type { SerialTaskQueue } from "../core/queue.js";
+import type { JobLedgerRecord } from "../core/types.js";
 import {
   CreditsInputShape,
   DoctorInputShape,
@@ -12,7 +20,8 @@ import {
   GenerateMusicInputShape,
   ListProvidersInputShape,
   ListTracksInputShape,
-  QueueStatusInputShape
+  QueueStatusInputShape,
+  RecoverInputShape
 } from "./schemas.js";
 
 export interface ToolMetadata {
@@ -48,13 +57,18 @@ export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
     spendsCredits: false
   },
   {
+    name: "flowmusic_recover",
+    description: "Match unfinished local ledger jobs against remote history and optionally download recovered tracks (zero credit cost).",
+    spendsCredits: false
+  },
+  {
     name: "flowmusic_download",
     description: "Download an existing generated track to a local path without triggering a new billed generation.",
     spendsCredits: false
   },
   {
     name: "flowmusic_generate",
-    description: "Generate music via Flow Music or Gemini Music (subject to BudgetGuard and single-worker non-retrying queue).",
+    description: "Generate music via Flow Music or Gemini Music (subject to BudgetGuard, local ledger, and single-worker non-retrying queue).",
     spendsCredits: true
   }
 ];
@@ -110,6 +124,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           browser: browser ?? null,
           proxy: deps.config.proxy,
           userDataDir: deps.config.userDataDir,
+          jobsLedgerPath: deps.config.jobsLedgerPath,
           noSpend: deps.config.noSpend,
           maxCredits: deps.config.maxCredits
         });
@@ -161,7 +176,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               code: "ADAPTER_NOT_IMPLEMENTED",
               message: `Provider "${args.provider}" does not support credits query yet.`,
               charged: "no",
-              next_action: "Use provider \"flowmusic\" for credits inspection."
+              next_action: 'Use provider "flowmusic" for credits inspection.'
             });
           }
           const result = await deps.queue.enqueue({
@@ -205,7 +220,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               code: "ADAPTER_NOT_IMPLEMENTED",
               message: `Provider "${args.provider}" does not support track history listing yet.`,
               charged: "no",
-              next_action: "Use provider \"flowmusic\" for track history listing."
+              next_action: 'Use provider "flowmusic" for track history listing.'
             });
           }
           const tracks = await deps.queue.enqueue({
@@ -234,6 +249,105 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       }
     );
     registered.push("flowmusic_list_tracks");
+  }
+
+  if (enabledNames.has("flowmusic_recover")) {
+    server.tool(
+      "flowmusic_recover",
+      "Match unfinished local ledger jobs against remote history and optionally download recovered tracks (zero credit cost).",
+      RecoverInputShape,
+      async (args) => {
+        try {
+          const unfinishedJobs = findUnfinishedBilledJobs(deps.config.jobsLedgerPath, args.provider);
+          if (unfinishedJobs.length === 0) {
+            return formatJsonResult({
+              ok: true,
+              provider: args.provider,
+              unfinishedCount: 0,
+              matchedCount: 0,
+              candidates: []
+            });
+          }
+
+          const adapter = deps.registry.get(args.provider);
+          if (!adapter.listTracks) {
+            throw new FlowMusicError({
+              code: "ADAPTER_NOT_IMPLEMENTED",
+              message: `Provider "${args.provider}" does not support track recovery yet.`,
+              charged: "no",
+              next_action: 'Use provider "flowmusic" for track recovery.'
+            });
+          }
+
+          const candidates = await deps.queue.enqueue({
+            label: `recover:${args.provider}`,
+            billed: false,
+            run: async () => {
+              const session = await launchPersistentBrowser({
+                userDataDir: deps.config.userDataDir,
+                proxy: deps.config.proxy,
+                chromePath: deps.config.chromePath,
+                cdpUrl: deps.config.cdpUrl,
+                headless: true
+              });
+              try {
+                const page = session.context.pages()[0] ?? (await session.context.newPage());
+                const remoteTracks = await adapter.listTracks!(page, {
+                  limit: args.limit,
+                  offset: 0
+                });
+                const matched = matchRecoverableTracks(unfinishedJobs, remoteTracks);
+
+                if (args.downloadDir && matched.length > 0) {
+                  for (const item of matched) {
+                    const outPath = resolveUniqueAudioOutputPath({
+                      outputDir: args.downloadDir,
+                      title: item.matchedTrack.title,
+                      trackId: item.matchedTrack.trackId,
+                      format: args.format
+                    });
+                    if (!outPath) {
+                      continue;
+                    }
+
+                    const downloaded = await adapter.download(page, {
+                      provider: args.provider,
+                      trackId: item.matchedTrack.trackId,
+                      outputPath: outPath,
+                      format: args.format
+                    });
+                    item.downloadedPath = downloaded.outputPath;
+                    appendJobRecord(deps.config.jobsLedgerPath, {
+                      ...item.job,
+                      status: "recovered",
+                      updatedAt: new Date().toISOString(),
+                      trackId: item.matchedTrack.trackId,
+                      operationId: item.matchedTrack.operationId ?? item.job.operationId,
+                      conversationId: item.matchedTrack.conversationId ?? item.job.conversationId,
+                      localPath: downloaded.outputPath
+                    });
+                  }
+                }
+                return matched;
+              } finally {
+                await session.close();
+              }
+            }
+          });
+
+          return formatJsonResult({
+            ok: true,
+            provider: args.provider,
+            unfinishedCount: unfinishedJobs.length,
+            matchedCount: candidates.length,
+            candidates
+          });
+        } catch (err) {
+          return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push("flowmusic_recover");
   }
 
   if (enabledNames.has("flowmusic_download")) {
@@ -276,12 +390,28 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
   if (enabledNames.has("flowmusic_generate")) {
     server.tool(
       "flowmusic_generate",
-      "Generate music via Flow Music or Gemini Music (subject to BudgetGuard and single-worker non-retrying queue).",
+      "Generate music via Flow Music or Gemini Music (subject to BudgetGuard, local ledger, and single-worker non-retrying queue).",
       GenerateMusicInputShape,
       async (args) => {
+        let baseLedgerRecord: JobLedgerRecord | null = null;
         try {
           deps.budget.assertCanSpend(args.estimatedCredits, `flowmusic_generate:${args.provider}`);
           const adapter = deps.registry.get(args.provider);
+
+          const prepared = applyBgmPreset(args.prompt, args.bgmPreset, args.instrumental);
+          const now = new Date().toISOString();
+          baseLedgerRecord = {
+            jobKey: crypto.randomUUID(),
+            provider: args.provider,
+            status: "submitted",
+            prompt: prepared.prompt,
+            title: args.title?.trim() || "Untitled",
+            instrumental: prepared.instrumental,
+            estimatedCredits: args.estimatedCredits,
+            createdAt: now,
+            updatedAt: now
+          };
+          appendJobRecord(deps.config.jobsLedgerPath, baseLedgerRecord);
 
           const result = await deps.queue.enqueue({
             label: `generate:${args.provider}`,
@@ -302,8 +432,32 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               }
             }
           });
+
+          const primaryTrack = result.tracks[0];
+          appendJobRecord(deps.config.jobsLedgerPath, {
+            ...baseLedgerRecord,
+            status: "succeeded",
+            updatedAt: new Date().toISOString(),
+            trackId: primaryTrack?.trackId,
+            operationId: primaryTrack?.operationId,
+            conversationId: primaryTrack?.conversationId,
+            localPath: primaryTrack?.localPath,
+            creditsUsed: result.creditsUsed,
+            charged: result.creditsUsed === 0 ? "no" : "yes"
+          });
+
           return formatJsonResult({ ok: true, result });
         } catch (err) {
+          if (baseLedgerRecord) {
+            appendJobRecord(deps.config.jobsLedgerPath, {
+              ...baseLedgerRecord,
+              status: "failed",
+              updatedAt: new Date().toISOString(),
+              errorCode: isFlowMusicError(err) ? err.code : "TASK_FAILED",
+              errorMessage: err instanceof Error ? err.message : String(err),
+              charged: isFlowMusicError(err) ? err.charged : "maybe"
+            });
+          }
           return formatToolError(err, "maybe");
         }
       }

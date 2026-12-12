@@ -36,7 +36,29 @@ $env:FLOW_MUSIC_PROXY="http://127.0.0.1:7897"
 npx flowmusic auth login --provider flowmusic
 ```
 
-### 3. 采集真实协议（脱敏）
+### 3. 查询积分、历史与生成配乐（支持 `gflow-cli` 协同）
+
+```powershell
+# 查看剩余积分与历史音轨（零积分消耗）
+npx flowmusic credits --provider flowmusic
+npx flowmusic history --provider flowmusic --limit 10
+
+# 生成 30 秒 Vlog 纯音乐配乐并自动落盘（默认估算 5 积分，防覆盖命名）
+npx flowmusic generate `
+  --provider flowmusic `
+  --title "Vlog Sunset BGM" `
+  --bgm-preset vlog `
+  --prompt "warm lo-fi acoustic guitar and soft piano, 92 bpm" `
+  --duration 30 `
+  --out-dir ./bgm-output
+
+# 若生成途中超时或中断，先用本地账本找回已生成的音轨（零积分消耗，避免重复扣费）
+npx flowmusic recover --provider flowmusic --download-dir ./bgm-output
+```
+
+`generate` 与 `download` 输出均包含标准 `gflowAudio` 对象（含绝对路径 `audioPath`、`durationSeconds`、`mimeType`、`trackId`），可直接传给 `gflow-cli` 的视频合成工具（如 `gflow_video_assemble`）。
+
+### 4. 采集真实协议（脱敏）
 
 ```bash
 npx flowmusic probe --provider flowmusic
@@ -53,8 +75,9 @@ npx flowmusic probe --provider gemini-music
 | `GFLOW_CLI_BROWSER_PROXY` | 代理回退（兼容 `gflow-cli`） | 无 |
 | `HTTPS_PROXY` | 代理回退 | 无 |
 | `FLOW_MUSIC_USER_DATA_DIR` | 持久化 Chrome Profile 目录 | `~/.flowmusic-mcp/chrome-profile` |
+| `FLOW_MUSIC_LEDGER_PATH` | 本地计费任务 JSONL 账本路径 | `~/.flowmusic-mcp/jobs.jsonl` |
 | `FLOW_MUSIC_CHROME_PATH` | 手动指定本机 Chrome/Edge 可执行文件路径 | 自动探测 |
-| `FLOW_MUSIC_MAX_CREDITS` | 单次生成允许消耗的最大积分数 | `10` |
+| `FLOW_MUSIC_MAX_CREDITS` | 单次生成允许消耗的最大积分数（Flow Music 单首默认 5 积分） | `10` |
 | `FLOW_MUSIC_NO_SPEND` | 设为 `1`/`true` 时禁用所有消耗积分工具 | `false` |
 
 ## MCP 客户端配置示例
