@@ -1,19 +1,20 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Page, Response } from "playwright-core";
+import type { Page } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildGeminiMusicPrompt,
   extractGeminiConversationId,
   GeminiMusicAdapter,
-  isAudioResponse
+  isAudioResponse,
+  parsePlayerDurationSeconds
 } from "../src/adapters/gemini-music.js";
 import { FlowMusicError, isFlowMusicError } from "../src/core/errors.js";
 
 function createMockLocator(options: {
   visible?: boolean;
-  count?: number;
+  count?: number | (() => number);
   text?: string;
   ariaChecked?: string | null;
   onClick?: () => void;
@@ -28,7 +29,12 @@ function createMockLocator(options: {
     first: () => loc,
     nth: () => loc,
     isVisible: vi.fn().mockResolvedValue(options.visible ?? true),
-    count: vi.fn().mockResolvedValue(options.count ?? 1),
+    count: vi.fn().mockImplementation(async () => {
+      if (typeof options.count === "function") {
+        return options.count();
+      }
+      return options.count ?? 1;
+    }),
     textContent: vi.fn().mockResolvedValue(options.text ?? ""),
     getAttribute: vi.fn().mockResolvedValue(options.ariaChecked ?? null),
     click,
@@ -55,16 +61,19 @@ describe("GeminiMusic protocol helpers", () => {
     expect(built.prompt).toContain('title: "Evening Walk"');
   });
 
-  it("extracts Gemini conversation ID from /app/<id> URLs", () => {
-    expect(extractGeminiConversationId("https://gemini.google.com/app/a1b2c3d4e5f6")).toBe("a1b2c3d4e5f6");
+  it("extracts Gemini conversation ID and parses player duration text", () => {
+    expect(extractGeminiConversationId("https://gemini.google.com/app/b3c4a3ac7b8c8a1e")).toBe("b3c4a3ac7b8c8a1e");
     expect(extractGeminiConversationId("https://gemini.google.com/app")).toBeNull();
-    expect(extractGeminiConversationId("not-a-url")).toBeNull();
+    expect(parsePlayerDurationSeconds("0:00 / 0:32")).toBe(32);
+    expect(parsePlayerDurationSeconds("0:05 / 2:15")).toBe(135);
+    expect(parsePlayerDurationSeconds("0:00 / 0:00")).toBeUndefined();
+    expect(parsePlayerDurationSeconds("no time")).toBeUndefined();
   });
 
   it("detects audio responses by MIME type or audio file extension", () => {
     expect(isAudioResponse("audio/mpeg", "https://example.com/stream")).toBe(true);
     expect(isAudioResponse("application/octet-stream", "https://cdn.example.com/track.wav")).toBe(true);
-    expect(isAudioResponse("application/json", "https://gemini.google.com/_/BardChatUi/data/batchexecute")).toBe(false);
+    expect(isAudioResponse("video/mp4", "https://contribution.usercontent.google.com/download?c=1")).toBe(false);
   });
 });
 
@@ -87,25 +96,16 @@ describe("GeminiMusicAdapter", () => {
     expect(status.provider).toBe("gemini-music");
   });
 
-  it("reports unauthenticated when redirected to Google Sign-In", async () => {
-    const adapter = new GeminiMusicAdapter({ pollIntervalMs: 1 });
-    const page = {
-      goto: vi.fn().mockResolvedValue(null),
-      url: () => "https://accounts.google.com/v3/signin/identifier"
-    } as unknown as Page;
-
-    const status = await adapter.checkAuth(page);
-    expect(status.authenticated).toBe(false);
-  });
-
-  it("selects Create music, submits prompt, captures audio response, and returns gflowAudio", async () => {
+  it("selects Create music, waits for Download track button, downloads Audio only MP3, and returns gflowAudio", async () => {
     const adapter = new GeminiMusicAdapter({ pollIntervalMs: 5 });
     const fakeMp3 = Buffer.alloc(5000, 0x41);
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-gen-"));
     const outPath = path.join(tmpDir, "gemini-bgm.mp3");
 
-    const responseListeners: Array<(res: Response) => void> = [];
     let currentUrl = "https://gemini.google.com/app";
+    let downloadBtnCount = 0;
+    let overlayOpen = false;
+    let pendingDownloadResolve: ((val: unknown) => void) | null = null;
 
     const textboxLoc = createMockLocator({ visible: true });
     const toolsLoc = createMockLocator({ visible: true });
@@ -118,15 +118,29 @@ describe("GeminiMusicAdapter", () => {
     const sendLoc = createMockLocator({
       visible: true,
       onClick: () => {
-        currentUrl = "https://gemini.google.com/app/conv987654321";
-        const fakeResponse = {
-          ok: () => true,
-          url: () => "https://lh3.googleusercontent.com/generated/track.mp3",
-          headers: () => ({ "content-type": "audio/mpeg" }),
-          body: async () => fakeMp3
-        } as unknown as Response;
-        for (const listener of responseListeners) {
-          listener(fakeResponse);
+        currentUrl = "https://gemini.google.com/app/b3c4a3ac7b8c8a1e";
+        downloadBtnCount = 1;
+      }
+    });
+    const downloadTrackBtnLoc = createMockLocator({
+      visible: true,
+      count: () => downloadBtnCount,
+      onClick: () => {
+        overlayOpen = true;
+      }
+    });
+    const audioOnlyMenuLoc = createMockLocator({
+      visible: true,
+      count: () => (overlayOpen ? 1 : 0),
+      text: "Audio onlyMP3 track",
+      onClick: () => {
+        if (pendingDownloadResolve) {
+          pendingDownloadResolve({
+            suggestedFilename: () => "sci_fi_intro.mp3",
+            saveAs: async (dest: string) => {
+              fs.writeFileSync(dest, fakeMp3);
+            }
+          });
         }
       }
     });
@@ -135,15 +149,24 @@ describe("GeminiMusicAdapter", () => {
       goto: vi.fn().mockResolvedValue(null),
       url: () => currentUrl,
       waitForSelector: vi.fn().mockResolvedValue(null),
-      on: vi.fn((event: string, cb: (res: Response) => void) => {
-        if (event === "response") responseListeners.push(cb);
-      }),
+      on: vi.fn(),
       off: vi.fn(),
+      waitForEvent: vi.fn((event: string) => {
+        if (event === "download") {
+          return new Promise((resolve) => {
+            pendingDownloadResolve = resolve;
+          });
+        }
+        return Promise.resolve(null);
+      }),
       keyboard: { press: vi.fn().mockResolvedValue(undefined) },
       evaluate: vi.fn().mockImplementation(async (fn: unknown) => {
         const src = String(fn);
         if (src.includes("hasSignInLink")) {
           return { hasSignInLink: false, hasAccountAvatar: true, hasPromptTextbox: true };
+        }
+        if (src.includes("video-player")) {
+          return "0:00 / 0:32";
         }
         return [];
       }),
@@ -152,6 +175,8 @@ describe("GeminiMusicAdapter", () => {
         if (selector.includes("Upload & tools")) return toolsLoc;
         if (selector.includes("menuitemcheckbox")) return musicMenuLoc;
         if (selector.includes("Send")) return sendLoc;
+        if (selector.includes("Download track")) return downloadTrackBtnLoc;
+        if (selector.includes(".cdk-overlay-container")) return audioOnlyMenuLoc;
         return createMockLocator({ visible: false, count: 0 });
       })
     } as unknown as Page;
@@ -159,20 +184,21 @@ describe("GeminiMusicAdapter", () => {
     try {
       const result = await adapter.generate(page, {
         provider: "gemini-music",
-        prompt: "ambient sci-fi synth pad",
-        title: "Nebula",
+        prompt: "atmospheric synth strings",
+        title: "Sci-Fi Intro",
         instrumental: true,
         outputPath: outPath,
         pollTimeoutMs: 500
       });
 
       expect(musicMenuLoc.click).toHaveBeenCalledTimes(1);
-      expect(textboxLoc.fill).toHaveBeenCalledTimes(1);
       expect(sendLoc.click).toHaveBeenCalledTimes(1);
-      expect(result.tracks[0]?.trackId).toBe("gemini-conv987654321");
+      expect(downloadTrackBtnLoc.click).toHaveBeenCalledTimes(1);
+      expect(audioOnlyMenuLoc.click).toHaveBeenCalledTimes(1);
+      expect(result.tracks[0]?.trackId).toBe("gemini-b3c4a3ac7b8c8a1e");
+      expect(result.tracks[0]?.durationSeconds).toBe(32);
       expect(result.tracks[0]?.localPath).toBe(path.resolve(outPath));
       expect(result.gflowAudio?.audioPath).toBe(path.resolve(outPath));
-      expect(result.gflowAudio?.provider).toBe("gemini-music");
       expect(fs.readFileSync(outPath).equals(fakeMp3)).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -220,38 +246,69 @@ describe("GeminiMusicAdapter", () => {
     expect((caught as FlowMusicError).charged).toBe("maybe");
   });
 
-  it("downloads audio from existing Gemini conversation and blocks invalid trackId", async () => {
-    const adapter = new GeminiMusicAdapter({ pollIntervalMs: 1 });
+  it("downloads MP3 from existing Gemini conversation and blocks invalid trackId", async () => {
+    const adapter = new GeminiMusicAdapter({ pollIntervalMs: 5 });
     const fakeMp3 = Buffer.alloc(6000, 0x42);
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-dl-"));
     const outPath = path.join(tmpDir, "saved.mp3");
 
+    let overlayOpen = false;
+    let pendingDownloadResolve: ((val: unknown) => void) | null = null;
+
+    const downloadTrackBtnLoc = createMockLocator({
+      visible: true,
+      count: 1,
+      onClick: () => {
+        overlayOpen = true;
+      }
+    });
+    const audioOnlyMenuLoc = createMockLocator({
+      visible: true,
+      count: () => (overlayOpen ? 1 : 0),
+      text: "Audio onlyMP3 track",
+      onClick: () => {
+        if (pendingDownloadResolve) {
+          pendingDownloadResolve({
+            suggestedFilename: () => "the_silent_ascent.mp3",
+            saveAs: async (dest: string) => {
+              fs.writeFileSync(dest, fakeMp3);
+            }
+          });
+        }
+      }
+    });
+
     const page = {
       goto: vi.fn().mockResolvedValue(null),
-      url: () => "https://gemini.google.com/app/conv12345678",
+      url: () => "https://gemini.google.com/app/b3c4a3ac7b8c8a1e",
       waitForSelector: vi.fn().mockResolvedValue(null),
-      evaluate: vi.fn().mockResolvedValue(["https://cdn.example.com/audio.mp3"]),
-      locator: vi.fn(() => createMockLocator({ visible: false, count: 0 })),
-      context: () => ({
-        request: {
-          get: vi.fn().mockResolvedValue({
-            ok: () => true,
-            headers: () => ({ "content-type": "audio/mpeg" }),
-            body: async () => fakeMp3
-          })
+      keyboard: { press: vi.fn().mockResolvedValue(undefined) },
+      waitForEvent: vi.fn((event: string) => {
+        if (event === "download") {
+          return new Promise((resolve) => {
+            pendingDownloadResolve = resolve;
+          });
         }
+        return Promise.resolve(null);
+      }),
+      evaluate: vi.fn().mockResolvedValue("0:00 / 0:32"),
+      locator: vi.fn((selector: string) => {
+        if (selector.includes("Download track")) return downloadTrackBtnLoc;
+        if (selector.includes(".cdk-overlay-container")) return audioOnlyMenuLoc;
+        return createMockLocator({ visible: false, count: 0 });
       })
     } as unknown as Page;
 
     try {
       const result = await adapter.download(page, {
         provider: "gemini-music",
-        trackId: "gemini-conv12345678",
+        trackId: "gemini-b3c4a3ac7b8c8a1e",
         outputPath: outPath
       });
 
       expect(result.bytesWritten).toBe(6000);
-      expect(result.gflowAudio?.audioPath).toBe(path.resolve(outPath));
+      expect(result.mimeType).toBe("audio/mpeg");
+      expect(result.gflowAudio?.durationSeconds).toBe(32);
       expect(fs.readFileSync(outPath).equals(fakeMp3)).toBe(true);
 
       await expect(

@@ -28,13 +28,15 @@ const PROMPT_TEXTBOX_SELECTOR = 'div[role="textbox"][contenteditable="true"]';
 const TOOLS_BUTTON_SELECTOR = 'button[aria-label="Upload & tools"]';
 const CREATE_MUSIC_MENU_SELECTOR = '[role="menuitemcheckbox"]';
 const SEND_BUTTON_SELECTOR = 'button[aria-label*="Send" i], button[aria-label*="发送"]';
-const DOWNLOAD_BUTTON_SELECTOR = 'button[aria-label*="Download" i], a[download], button[aria-label*="下载"]';
+const DOWNLOAD_TRACK_BUTTON_SELECTOR =
+  'button[aria-label="Download track"], button[aria-label*="Download" i], a[download], button[aria-label*="下载"]';
+const OVERLAY_MENU_ITEM_SELECTOR = '.cdk-overlay-container [role="menuitem"], .cdk-overlay-container button';
 const SIGN_IN_LINK_SELECTOR = 'a[href*="accounts.google.com/ServiceLogin"]';
 const ACCOUNT_AVATAR_SELECTOR = 'a[aria-label*="Google Account"], img[src*="googleusercontent.com"]';
 
 /** 合法的 Gemini 对话 / 音轨 ID 格式，防止路径穿越或恶意 URL 拼接 */
 const SAFE_GEMINI_TRACK_ID_RE = /^(gemini-)?[a-zA-Z0-9_-]{8,64}$/;
-const MIN_AUDIO_BYTES = 4096;
+const MIN_MEDIA_BYTES = 4096;
 const DEFAULT_GENERATE_TIMEOUT_MS = 180_000;
 const POLL_STEP_MS = 2000;
 
@@ -88,7 +90,24 @@ export function extractGeminiConversationId(pageUrl: string): string | null {
 }
 
 /**
- * 根据响应的 Content-Type 判断是否为可保存的音频二进制流。
+ * 从播放器文本（如 "0:00 / 0:32"）解析总时长（秒）。
+ */
+export function parsePlayerDurationSeconds(playerText: string): number | undefined {
+  const match = playerText.match(/\/\s*(\d+):(\d{2})/);
+  if (!match || !match[1] || !match[2]) {
+    return undefined;
+  }
+  const minutes = Number(match[1]);
+  const seconds = Number(match[2]);
+  if (!Number.isFinite(minutes) || !Number.isFinite(seconds)) {
+    return undefined;
+  }
+  const totalSeconds = minutes * 60 + seconds;
+  return totalSeconds > 0 ? totalSeconds : undefined;
+}
+
+/**
+ * 判断网络响应是否为可保存的纯音频二进制流（排除 206 分片响应以免截断文件）。
  */
 export function isAudioResponse(contentType: string | null | undefined, url: string): boolean {
   if (contentType && /^audio\//i.test(contentType)) {
@@ -118,20 +137,113 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * 尝试从当前页面中最新出现的 <audio> 元素提取音频二进制数据。
- * 支持普通 HTTPS 媒体地址（经浏览器上下文请求）和页面内 blob:/data: 地址。
+ * 读取页面上最新音轨播放器的时长文本（如 "0:00 / 0:32"）。
  */
-async function readAudioFromPageElement(
+async function readLatestPlayerDuration(page: Page): Promise<number | undefined> {
+  const text = await page
+    .evaluate(() => {
+      const players = Array.from(document.querySelectorAll("video-player"));
+      if (players.length === 0) {
+        return "";
+      }
+      const last = players[players.length - 1];
+      return (last?.textContent || "").trim();
+    })
+    .catch(() => "");
+
+  return parsePlayerDurationSeconds(text);
+}
+
+/**
+ * 通过页面“Download track”按钮下载纯 MP3 音频。
+ * 实机核实：点击“Download track”后会弹出含“Audio only / MP3 track”与“Video / Audio with cover art”的菜单。
+ */
+async function downloadViaTrackButton(
+  page: Page,
+  targetPath: string,
+  settleMs: number
+): Promise<{ bytesWritten: number; mimeType: string } | null> {
+  const downloadButtons = page.locator(DOWNLOAD_TRACK_BUTTON_SELECTOR);
+  const count = await downloadButtons.count().catch(() => 0);
+  if (count === 0) {
+    return null;
+  }
+
+  const lastButton = downloadButtons.nth(count - 1);
+  const visible = await lastButton.isVisible().catch(() => false);
+  if (!visible) {
+    return null;
+  }
+
+  // 同时监听直接下载事件：若点击一次就直接触发下载，无需再点子菜单
+  let directDownloadPromise = page.waitForEvent("download", { timeout: 15_000 }).catch(() => null);
+  await lastButton.click();
+  await sleep(settleMs);
+
+  // 检查是否弹出了包含“Audio only / MP3 track”的下载菜单
+  const menuItems = page.locator(OVERLAY_MENU_ITEM_SELECTOR);
+  const menuCount = await menuItems.count().catch(() => 0);
+  let clickedAudioMenuItem = false;
+
+  for (let i = 0; i < menuCount; i += 1) {
+    const item = menuItems.nth(i);
+    const labelText = (await item.textContent().catch(() => "")) ?? "";
+    if (!/audio only|mp3|仅音频/i.test(labelText)) {
+      continue;
+    }
+
+    directDownloadPromise = page.waitForEvent("download", { timeout: 30_000 }).catch(() => null);
+    await item.click();
+    clickedAudioMenuItem = true;
+    break;
+  }
+
+  // 若菜单中未命中纯音频项，则关闭残留浮层
+  if (menuCount > 0 && !clickedAudioMenuItem) {
+    await page.keyboard.press("Escape").catch(() => {});
+  }
+
+  const download = await directDownloadPromise;
+  if (!download) {
+    return null;
+  }
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  await download.saveAs(targetPath);
+  const stat = fs.statSync(targetPath);
+  if (stat.size < MIN_MEDIA_BYTES) {
+    return null;
+  }
+
+  const suggested = download.suggestedFilename().toLowerCase();
+  let mimeType = "audio/mpeg";
+  if (suggested.endsWith(".wav")) {
+    mimeType = "audio/wav";
+  } else if (suggested.endsWith(".mp4")) {
+    mimeType = "video/mp4";
+  }
+
+  return {
+    bytesWritten: stat.size,
+    mimeType
+  };
+}
+
+/**
+ * 兜底：从当前页面中最新出现的 <audio> 或 <video> 元素读取媒体二进制。
+ */
+async function readMediaFromPageElement(
   page: Page,
   knownSrcs: Set<string>
 ): Promise<CapturedAudioPayload | null> {
   const candidates = await page
     .evaluate(() => {
-      const elements = Array.from(document.querySelectorAll("audio"));
+      const elements = Array.from(document.querySelectorAll("audio, video"));
       const urls: string[] = [];
       for (const el of elements) {
-        if (el.src) {
-          urls.push(el.src);
+        const mediaEl = el as HTMLMediaElement;
+        if (mediaEl.src) {
+          urls.push(mediaEl.src);
           continue;
         }
         const source = el.querySelector("source");
@@ -165,7 +277,7 @@ async function readAudioFromPageElement(
       return null;
     }
     const buffer = await res.body();
-    if (buffer.byteLength < MIN_AUDIO_BYTES) {
+    if (buffer.byteLength < MIN_MEDIA_BYTES) {
       return null;
     }
     const contentType = res.headers()["content-type"] ?? "audio/mpeg";
@@ -176,11 +288,10 @@ async function readAudioFromPageElement(
     };
   }
 
-  // 页面内生成的 blob: 或 data: 音频只能在浏览器上下文中通过 fetch 读取
   if (targetSrc.startsWith("blob:") || targetSrc.startsWith("data:")) {
     const extracted = await page
-      .evaluate(async (audioUrl: string) => {
-        const response = await fetch(audioUrl);
+      .evaluate(async (mediaUrl: string) => {
+        const response = await fetch(mediaUrl);
         if (!response.ok) {
           return null;
         }
@@ -205,7 +316,7 @@ async function readAudioFromPageElement(
     }
 
     const buffer = Buffer.from(extracted.base64, "base64");
-    if (buffer.byteLength < MIN_AUDIO_BYTES) {
+    if (buffer.byteLength < MIN_MEDIA_BYTES) {
       return null;
     }
     return {
@@ -219,38 +330,7 @@ async function readAudioFromPageElement(
 }
 
 /**
- * 尝试点击页面上的音频下载按钮，借由 Playwright 下载事件将文件保存到本地路径。
- */
-async function tryDownloadViaPageButton(page: Page, targetPath: string): Promise<number | null> {
-  const downloadButtons = page.locator(DOWNLOAD_BUTTON_SELECTOR);
-  const count = await downloadButtons.count().catch(() => 0);
-  if (count === 0) {
-    return null;
-  }
-
-  const lastButton = downloadButtons.nth(count - 1);
-  const visible = await lastButton.isVisible().catch(() => false);
-  if (!visible) {
-    return null;
-  }
-
-  try {
-    const [download] = await Promise.all([
-      page.waitForEvent("download", { timeout: 20_000 }),
-      lastButton.click()
-    ]);
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    await download.saveAs(targetPath);
-    const stat = fs.statSync(targetPath);
-    return stat.size;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * 打开“Upload & tools”菜单并勾选“Create music”模式。
- * 若菜单项不可见则回退到直接提交带音乐生成意图的提示词（Gemini 客户端内置 media_intent 分类器）。
  */
 async function selectCreateMusicTool(page: Page, settleMs: number): Promise<boolean> {
   const toolsButton = page.locator(TOOLS_BUTTON_SELECTOR).first();
@@ -279,7 +359,6 @@ async function selectCreateMusicTool(page: Page, settleMs: number): Promise<bool
     return true;
   }
 
-  // 若未找到音乐菜单项，按 Escape 关闭浮层以免遮挡输入框
   await page.keyboard.press("Escape").catch(() => {});
   return false;
 }
@@ -287,12 +366,11 @@ async function selectCreateMusicTool(page: Page, settleMs: number): Promise<bool
 /**
  * Gemini Music (https://gemini.google.com/music) 适配器。
  *
- * 设计说明：
- * Google BardChatUi 的 batchexecute RPC 编号和嵌套报文随前端发版频繁变化，
- * 因此采用“Playwright 页面真实交互 + 音频网络流 / DOM 产物混合拦截”策略：
- * - 认证检查：校验账号头像、输入框与登录重定向；
- * - 音乐生成：勾选“Create music”工具并提交提示词，监听 audio/* 响应或 <audio> 产物并落盘；
- * - 历史下载：打开对应对话页面，复用下载按钮或 <audio> 元素保存音频（零新增扣费）。
+ * 实机核实链路：
+ * - 访问 gemini.google.com/music 跳转至 gemini.google.com/app；
+ * - 勾选“Upload & tools -> Create music”并提交提示词；
+ * - 生成完成后页面渲染 <video-player> 与“Download track”按钮；
+ * - 点击“Download track -> Audio only (MP3 track)”可直接下载纯 MP3 音轨。
  */
 export class GeminiMusicAdapter implements MusicProviderAdapter {
   readonly descriptor: ProviderDescriptor = {
@@ -301,7 +379,7 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     baseUrl: GEMINI_MUSIC_BASE_URL,
     protocolReady: true,
     notes:
-      "Hybrid Playwright UI + audio stream/DOM capture wired on gemini.google.com/music (redirects to /app with Create music tool)."
+      "Verified Playwright UI flow on gemini.google.com/music (Create music tool -> Download track -> Audio only MP3)."
   };
 
   private readonly pollIntervalMs: number;
@@ -323,10 +401,9 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
       };
     }
 
-    // 等待输入框或登录按钮渲染，避免首屏尚未完成水合就误判
-    await page.waitForSelector(`${PROMPT_TEXTBOX_SELECTOR}, ${SIGN_IN_LINK_SELECTOR}`, {
-      timeout: 15_000
-    }).catch(() => {});
+    await page
+      .waitForSelector(`${PROMPT_TEXTBOX_SELECTOR}, ${SIGN_IN_LINK_SELECTOR}`, { timeout: 15_000 })
+      .catch(() => {});
 
     const authSignals = await page.evaluate(
       (selectors: { signIn: string; avatar: string; textbox: string }) => {
@@ -384,12 +461,16 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
       });
     }
 
-    // 记录提交前已存在的 <audio> 地址，防止误把历史音频当成本次生成结果
-    const existingAudioSrcs = new Set<string>(
+    // 记录提交前已存在的下载按钮数量与媒体地址，避免误识别历史对话产物
+    const initialDownloadButtonCount = await page
+      .locator(DOWNLOAD_TRACK_BUTTON_SELECTOR)
+      .count()
+      .catch(() => 0);
+    const existingMediaSrcs = new Set<string>(
       await page
         .evaluate(() =>
-          Array.from(document.querySelectorAll("audio"))
-            .map((el) => el.src)
+          Array.from(document.querySelectorAll("audio, video"))
+            .map((el) => (el as HTMLMediaElement).src)
             .filter(Boolean)
         )
         .catch(() => [] as string[])
@@ -400,17 +481,20 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
       if (interceptedAudio) {
         return;
       }
+      if (response.status() !== 200) {
+        return;
+      }
       const headers = response.headers();
       const contentType = headers["content-type"] ?? null;
       const url = response.url();
-      if (!response.ok() || !isAudioResponse(contentType, url)) {
+      if (!isAudioResponse(contentType, url)) {
         return;
       }
 
       void response
         .body()
         .then((buffer) => {
-          if (interceptedAudio || buffer.byteLength < MIN_AUDIO_BYTES) {
+          if (interceptedAudio || buffer.byteLength < MIN_MEDIA_BYTES) {
             return;
           }
           interceptedAudio = {
@@ -419,9 +503,7 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
             sourceUrl: url
           };
         })
-        .catch(() => {
-          // 响应体不可读时由 DOM <audio> 兜底，此处忽略即可
-        });
+        .catch(() => {});
     };
 
     if (typeof page.on === "function") {
@@ -429,8 +511,10 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     }
 
     let submitted = false;
+    const settleMs = Math.min(this.pollIntervalMs, 600);
+
     try {
-      await selectCreateMusicTool(page, Math.min(this.pollIntervalMs, 600));
+      await selectCreateMusicTool(page, settleMs);
 
       const prepared = buildGeminiMusicPrompt(request);
       await textbox.click();
@@ -445,18 +529,22 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
       }
       submitted = true;
 
+      // 等待新音轨的“Download track”按钮出现，或截获纯音频响应
       const deadline = Date.now() + (request.pollTimeoutMs ?? DEFAULT_GENERATE_TIMEOUT_MS);
-      let captured: CapturedAudioPayload | null = null;
+      let trackReadyOnPage = false;
 
       while (Date.now() < deadline) {
         if (interceptedAudio) {
-          captured = interceptedAudio;
+          trackReadyOnPage = true;
           break;
         }
 
-        const fromDom = await readAudioFromPageElement(page, existingAudioSrcs);
-        if (fromDom) {
-          captured = fromDom;
+        const currentDownloadButtons = await page
+          .locator(DOWNLOAD_TRACK_BUTTON_SELECTOR)
+          .count()
+          .catch(() => 0);
+        if (currentDownloadButtons > initialDownloadButtonCount) {
+          trackReadyOnPage = true;
           break;
         }
 
@@ -469,49 +557,10 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
         : `gemini-${crypto.randomUUID().slice(0, 12)}`;
       const title = request.title?.trim() || "Gemini Music Track";
 
-      if (!captured) {
-        // 若未截获音频字节，但指定了落盘路径，最后尝试一次页面下载按钮
-        const fallbackFormat = request.format ?? "mp3";
-        const fallbackPath = resolveUniqueAudioOutputPath({
-          outputPath: request.outputPath,
-          outputDir: request.outputDir,
-          title,
-          trackId,
-          format: fallbackFormat
-        });
-
-        if (fallbackPath) {
-          const savedBytes = await tryDownloadViaPageButton(page, fallbackPath);
-          if (savedBytes && savedBytes >= MIN_AUDIO_BYTES) {
-            const mimeType = fallbackFormat === "wav" ? "audio/wav" : "audio/mpeg";
-            const track: GeneratedTrack = {
-              trackId,
-              provider: "gemini-music",
-              title,
-              mimeType,
-              localPath: fallbackPath,
-              conversationId: conversationId ?? undefined,
-              instrumental: prepared.instrumental
-            };
-            return {
-              provider: "gemini-music",
-              tracks: [track],
-              gflowAudio: buildGflowAudioHandoff({
-                audioPath: fallbackPath,
-                trackId,
-                title,
-                format: fallbackFormat,
-                mimeType,
-                instrumental: prepared.instrumental,
-                provider: "gemini-music"
-              })
-            };
-          }
-        }
-
+      if (!trackReadyOnPage) {
         throw new FlowMusicError({
           code: "TASK_FAILED",
-          message: `Timed out waiting for Gemini Music audio output (conversationId=${conversationId ?? "unknown"}).`,
+          message: `Timed out waiting for Gemini Music track card (conversationId=${conversationId ?? "unknown"}).`,
           charged: "maybe",
           next_action: conversationId
             ? `Open https://gemini.google.com/app/${conversationId} or run \`flowmusic download --provider gemini-music --track-id ${trackId} --out ./track.mp3\` once ready.`
@@ -519,7 +568,8 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
         });
       }
 
-      const format = inferFormatFromMimeOrPath(captured.mimeType, request.outputPath, request.format);
+      const durationSeconds = await readLatestPlayerDuration(page);
+      const format = inferFormatFromMimeOrPath("audio/mpeg", request.outputPath, request.format);
       const targetPath = resolveUniqueAudioOutputPath({
         outputPath: request.outputPath,
         outputDir: request.outputDir,
@@ -532,22 +582,47 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
         trackId,
         provider: "gemini-music",
         title,
-        mimeType: captured.mimeType,
+        durationSeconds,
         conversationId: conversationId ?? undefined,
         instrumental: prepared.instrumental
       };
 
       let gflowAudio;
       if (targetPath) {
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.writeFileSync(targetPath, captured.buffer);
-        track.localPath = targetPath;
+        // 优先走官方“Download track -> Audio only (MP3 track)”按钮以获取纯净 MP3
+        const downloadedViaBtn = await downloadViaTrackButton(page, targetPath, settleMs);
+        if (downloadedViaBtn) {
+          track.localPath = targetPath;
+          track.mimeType = downloadedViaBtn.mimeType;
+        } else if (interceptedAudio) {
+          const audioData: CapturedAudioPayload = interceptedAudio;
+          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+          fs.writeFileSync(targetPath, audioData.buffer);
+          track.localPath = targetPath;
+          track.mimeType = audioData.mimeType;
+        } else {
+          const fromMediaEl = await readMediaFromPageElement(page, existingMediaSrcs);
+          if (!fromMediaEl) {
+            throw new FlowMusicError({
+              code: "TASK_FAILED",
+              message: `Gemini created track ${trackId}, but automatic local download failed.`,
+              charged: "yes",
+              next_action: `Run \`flowmusic download --provider gemini-music --track-id ${trackId} --out "${targetPath}"\` to retry downloading without regenerating.`
+            });
+          }
+          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+          fs.writeFileSync(targetPath, fromMediaEl.buffer);
+          track.localPath = targetPath;
+          track.mimeType = fromMediaEl.mimeType;
+        }
+
         gflowAudio = buildGflowAudioHandoff({
           audioPath: targetPath,
           trackId,
           title,
           format,
-          mimeType: captured.mimeType,
+          mimeType: track.mimeType,
+          durationSeconds,
           instrumental: prepared.instrumental,
           provider: "gemini-music"
         });
@@ -602,14 +677,36 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     }
 
     await page
-      .waitForSelector(`audio, ${DOWNLOAD_BUTTON_SELECTOR}`, { timeout: 20_000 })
+      .waitForSelector(`${DOWNLOAD_TRACK_BUTTON_SELECTOR}, audio, video`, { timeout: 25_000 })
       .catch(() => {});
 
     const resolvedOutput = path.resolve(request.outputPath);
     const format = inferFormatFromMimeOrPath("audio/mpeg", resolvedOutput, request.format);
+    const durationSeconds = await readLatestPlayerDuration(page);
+    const settleMs = Math.min(this.pollIntervalMs, 600);
 
-    // 优先通过页面 <audio> 元素直接提取二进制，其次尝试点击页面下载按钮
-    const fromElement = await readAudioFromPageElement(page, new Set<string>());
+    // 优先通过“Download track -> Audio only (MP3 track)”下载纯音频
+    const downloadedViaBtn = await downloadViaTrackButton(page, resolvedOutput, settleMs);
+    if (downloadedViaBtn) {
+      return {
+        provider: "gemini-music",
+        trackId: request.trackId,
+        outputPath: resolvedOutput,
+        bytesWritten: downloadedViaBtn.bytesWritten,
+        mimeType: downloadedViaBtn.mimeType,
+        gflowAudio: buildGflowAudioHandoff({
+          audioPath: resolvedOutput,
+          trackId: request.trackId,
+          format,
+          mimeType: downloadedViaBtn.mimeType,
+          durationSeconds,
+          provider: "gemini-music"
+        })
+      };
+    }
+
+    // 兜底：读取页面 <audio>/<video> 元素媒体源
+    const fromElement = await readMediaFromPageElement(page, new Set<string>());
     if (fromElement) {
       fs.mkdirSync(path.dirname(resolvedOutput), { recursive: true });
       fs.writeFileSync(resolvedOutput, fromElement.buffer);
@@ -624,25 +721,7 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
           trackId: request.trackId,
           format,
           mimeType: fromElement.mimeType,
-          provider: "gemini-music"
-        })
-      };
-    }
-
-    const downloadedBytes = await tryDownloadViaPageButton(page, resolvedOutput);
-    if (downloadedBytes && downloadedBytes >= MIN_AUDIO_BYTES) {
-      const mimeType = format === "wav" ? "audio/wav" : "audio/mpeg";
-      return {
-        provider: "gemini-music",
-        trackId: request.trackId,
-        outputPath: resolvedOutput,
-        bytesWritten: downloadedBytes,
-        mimeType,
-        gflowAudio: buildGflowAudioHandoff({
-          audioPath: resolvedOutput,
-          trackId: request.trackId,
-          format,
-          mimeType,
+          durationSeconds,
           provider: "gemini-music"
         })
       };
@@ -650,7 +729,7 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
 
     throw new FlowMusicError({
       code: "TASK_FAILED",
-      message: `No downloadable audio element found in Gemini conversation ${conversationId}.`,
+      message: `No downloadable track button or media element found in Gemini conversation ${conversationId}.`,
       charged: "no",
       next_action: `Verify ${targetUrl} contains a generated music track in your browser.`
     });
