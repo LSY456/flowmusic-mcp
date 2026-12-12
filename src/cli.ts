@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { runAuthLogin, runAuthStatus } from "./commands/auth.js";
 import { runDoctor } from "./commands/doctor.js";
+import { runDownloadCommand } from "./commands/download.js";
 import { runMcpCommand } from "./commands/mcp.js";
 import { runProbe } from "./commands/probe.js";
 import { isFlowMusicError } from "./core/errors.js";
@@ -70,6 +71,26 @@ program
       userDataDir: opts.userDataDir
     });
   });
+
+program
+  .command("download")
+  .description("Download an existing generated track to a local audio file (zero credit cost)")
+  .requiredOption("-t, --track-id <id>", "Track / clip UUID to download")
+  .requiredOption("-o, --out <file>", "Destination local file path (e.g. ./track.mp3)")
+  .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
+  .option("--headed", "Show browser window during download", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .action(
+    async (opts: {
+      provider: ProviderId;
+      trackId: string;
+      out: string;
+      headed: boolean;
+      userDataDir?: string;
+    }) => {
+      await runDownloadCommand(opts);
+    }
+  );
 
 program
   .command("mcp")

@@ -23,6 +23,7 @@ export interface SanitizedProbeEntry {
   contentDisposition: string | null;
   requestHeaderKeys: string[];
   responseHeaderKeys: string[];
+  requestJsonTopLevel: Record<string, string> | string | null;
   jsonTopLevel: Record<string, string> | string | null;
   downloadHint: DownloadHint;
 }

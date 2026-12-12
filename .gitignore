@@ -8,3 +8,6 @@ Thumbs.db
 .env
 .env.*
 test.txt
+*.mp3
+*.wav
+*.m4a

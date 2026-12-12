@@ -47,6 +47,12 @@ function attachPageProbe(page: Page, entries: SanitizedProbeEntry[]): void {
         }
 
         const sanitized = sanitizeUrl(rawUrl);
+        let requestJsonTopLevel: Record<string, string> | string | null = null;
+        const postData = request.postData();
+        if (postData && postData.length <= MAX_BODY_INSPECT_BYTES) {
+          requestJsonTopLevel = summarizeJsonTopLevel(postData);
+        }
+
         let jsonTopLevel: Record<string, string> | string | null = null;
 
         const numericLength = contentLength ? Number(contentLength) : 0;
@@ -77,6 +83,7 @@ function attachPageProbe(page: Page, entries: SanitizedProbeEntry[]): void {
           contentDisposition,
           requestHeaderKeys: extractSafeHeaderKeys(request.headers()),
           responseHeaderKeys: extractSafeHeaderKeys(responseHeaders),
+          requestJsonTopLevel,
           jsonTopLevel,
           downloadHint
         };
