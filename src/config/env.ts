@@ -3,8 +3,11 @@ import path from "node:path";
 import { FlowMusicError } from "../core/errors.js";
 
 export interface ProxyConfig {
+  /** 不含账号密码的纯净代理地址（如 http://127.0.0.1:7897），安全用于日志展示与 --proxy-server 参数 */
   url: string;
   source: "FLOW_MUSIC_PROXY" | "GFLOW_CLI_BROWSER_PROXY" | "HTTPS_PROXY" | "https_proxy";
+  username?: string;
+  password?: string;
 }
 
 export interface RuntimeConfig {
@@ -17,6 +20,7 @@ export interface RuntimeConfig {
   probeLogDir: string;
   jobsLedgerPath: string;
   browserIdleTtlMs: number;
+  allowedOutputDir: string | null;
 }
 
 /** Flow Music 实机核实的单首歌曲默认消耗积分 */
@@ -28,6 +32,16 @@ export const DEFAULT_MAX_CREDITS = 10;
 /** MCP 浏览器会话默认空闲回收时间（3 分钟） */
 export const DEFAULT_BROWSER_IDLE_TTL_MS = 180_000;
 
+/**
+ * 掩码字符串中可能内嵌的 URL 账号密码，避免报错消息泄露敏感凭据。
+ */
+function maskUrlCredentials(raw: string): string {
+  return raw.replace(/(\/\/)([^/@\s]+)@/g, "$1[REDACTED]@");
+}
+
+/**
+ * 按优先级解析代理配置，并将认证信息从 URL 中剥离，防止密码泄漏到日志或进程参数。
+ */
 export function resolveProxy(env: NodeJS.ProcessEnv = process.env): ProxyConfig | null {
   const candidates: Array<ProxyConfig["source"]> = [
     "FLOW_MUSIC_PROXY",
@@ -41,16 +55,34 @@ export function resolveProxy(env: NodeJS.ProcessEnv = process.env): ProxyConfig 
     if (!raw) {
       continue;
     }
+
     try {
       const parsed = new URL(raw);
       if (!["http:", "https:", "socks5:", "socks4:"].includes(parsed.protocol)) {
         throw new Error(`Unsupported proxy protocol: ${parsed.protocol}`);
       }
-      return { url: parsed.toString().replace(/\/$/, ""), source };
+
+      const username = parsed.username ? decodeURIComponent(parsed.username) : undefined;
+      const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+      parsed.username = "";
+      parsed.password = "";
+
+      const cleanServerUrl = parsed.toString().replace(/\/$/, "");
+      const config: ProxyConfig = {
+        url: cleanServerUrl,
+        source
+      };
+      if (username !== undefined) {
+        config.username = username;
+      }
+      if (password !== undefined) {
+        config.password = password;
+      }
+      return config;
     } catch (err) {
       throw new FlowMusicError({
         code: "INVALID_CONFIG",
-        message: `Invalid proxy URL in ${source}: "${raw}"`,
+        message: `Invalid proxy URL in ${source}: "${maskUrlCredentials(raw)}"`,
         charged: "no",
         next_action: `Set ${source} to a valid proxy URL such as http://127.0.0.1:7897.`,
         cause: err
@@ -124,6 +156,92 @@ export function resolveBrowserIdleTtlMs(env: NodeJS.ProcessEnv = process.env): n
   return Math.floor(parsed);
 }
 
+/**
+ * 解析可选的输出目录沙箱边界（配置后仅允许在该目录内写入音频文件）。
+ */
+export function resolveAllowedOutputDir(env: NodeJS.ProcessEnv = process.env): string | null {
+  const custom = env.FLOW_MUSIC_ALLOWED_OUTPUT_DIR?.trim();
+  if (!custom) {
+    return null;
+  }
+  return path.resolve(custom);
+}
+
+/**
+ * 校验 CLI 正整数参数（如 --duration、--limit），拒绝带单位字符串（如 "30s"）或非正数，防止静默忽略参数。
+ */
+export function parseCliPositiveInt(raw: string, flagName: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid integer value "${raw}" for ${flagName}.`,
+      charged: "no",
+      next_action: `Pass a positive integer to ${flagName} (e.g. 30).`
+    });
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `${flagName} must be a positive integer (>= 1), received "${raw}".`,
+      charged: "no",
+      next_action: `Pass an integer >= 1 to ${flagName}.`
+    });
+  }
+  return parsed;
+}
+
+/**
+ * 校验 CLI 非负整数参数（如 --offset）。
+ */
+export function parseCliNonNegativeInt(raw: string, flagName: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid non-negative integer "${raw}" for ${flagName}.`,
+      charged: "no",
+      next_action: `Pass a non-negative integer to ${flagName} (e.g. 0).`
+    });
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `${flagName} must be a non-negative integer, received "${raw}".`,
+      charged: "no",
+      next_action: `Pass an integer >= 0 to ${flagName}.`
+    });
+  }
+  return parsed;
+}
+
+/**
+ * 校验 CLI 非负数字参数（如 --estimated-credits）。
+ */
+export function parseCliNonNegativeNumber(raw: string, flagName: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid numeric value "${raw}" for ${flagName}.`,
+      charged: "no",
+      next_action: `Pass a non-negative number to ${flagName} (e.g. 5).`
+    });
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `${flagName} must be a finite non-negative number, received "${raw}".`,
+      charged: "no",
+      next_action: `Pass a non-negative number to ${flagName}.`
+    });
+  }
+  return parsed;
+}
+
 export function resolveRuntimeConfig(
   options: {
     noSpend?: boolean;
@@ -131,23 +249,40 @@ export function resolveRuntimeConfig(
     probeLogDir?: string;
     jobsLedgerPath?: string;
     browserIdleTtlMs?: number;
+    allowedOutputDir?: string | null;
   } = {},
   env: NodeJS.ProcessEnv = process.env
 ): RuntimeConfig {
+  let jobsLedgerPath = resolveJobsLedgerPath(env);
+  if (options.jobsLedgerPath) {
+    jobsLedgerPath = path.resolve(options.jobsLedgerPath);
+  }
+
+  let browserIdleTtlMs = resolveBrowserIdleTtlMs(env);
+  if (options.browserIdleTtlMs !== undefined) {
+    browserIdleTtlMs = options.browserIdleTtlMs;
+  }
+
+  let allowedOutputDir = resolveAllowedOutputDir(env);
+  if (options.allowedOutputDir !== undefined) {
+    allowedOutputDir = options.allowedOutputDir ? path.resolve(options.allowedOutputDir) : null;
+  }
+
+  let userDataDir = resolveUserDataDir(env);
+  if (options.userDataDir) {
+    userDataDir = path.resolve(options.userDataDir);
+  }
+
   return {
     proxy: resolveProxy(env),
-    userDataDir: options.userDataDir ? path.resolve(options.userDataDir) : resolveUserDataDir(env),
+    userDataDir,
     chromePath: env.FLOW_MUSIC_CHROME_PATH?.trim() || env.CHROME_PATH?.trim() || null,
     cdpUrl: env.FLOW_MUSIC_CDP_URL?.trim() || null,
     maxCredits: resolveMaxCredits(env),
     noSpend: resolveNoSpend(Boolean(options.noSpend), env),
     probeLogDir: path.resolve(options.probeLogDir ?? ".probe-logs"),
-    jobsLedgerPath: options.jobsLedgerPath
-      ? path.resolve(options.jobsLedgerPath)
-      : resolveJobsLedgerPath(env),
-    browserIdleTtlMs:
-      options.browserIdleTtlMs !== undefined
-        ? options.browserIdleTtlMs
-        : resolveBrowserIdleTtlMs(env)
+    jobsLedgerPath,
+    browserIdleTtlMs,
+    allowedOutputDir
   };
 }

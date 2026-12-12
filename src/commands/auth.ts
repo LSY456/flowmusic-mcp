@@ -1,5 +1,6 @@
 import readline from "node:readline";
 import { launchPersistentBrowser } from "../browser/chrome.js";
+import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
 import type { ProviderId } from "../core/types.js";
 import { createDefaultRegistry } from "../mcp/server.js";
@@ -15,7 +16,9 @@ function waitForEnterOrContextClose(
     });
 
     const finish = (reason: "enter" | "browser-closed") => {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
       settled = true;
       rl.close();
       resolve(reason);
@@ -48,7 +51,7 @@ export async function runAuthLogin(options: { provider: ProviderId; userDataDir?
   });
 
   try {
-    const page = session.context.pages()[0] ?? (await session.context.newPage());
+    const page = await resolveWorkingPage(session);
     await page.goto(adapter.descriptor.baseUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
     const reason = await waitForEnterOrContextClose((cb) => session.context.once("close", cb));
     process.stdout.write(`[auth login] Session saved to ${config.userDataDir} (exit=${reason}).\n`);
@@ -75,7 +78,7 @@ export async function runAuthStatus(options: {
   });
 
   try {
-    const page = session.context.pages()[0] ?? (await session.context.newPage());
+    const page = await resolveWorkingPage(session);
     const status = await adapter.checkAuth(page);
     process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
   } finally {

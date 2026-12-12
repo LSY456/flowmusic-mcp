@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { resolveProxy, resolveRuntimeConfig } from "../src/config/env.js";
+import {
+  parseCliNonNegativeInt,
+  parseCliNonNegativeNumber,
+  parseCliPositiveInt,
+  resolveProxy,
+  resolveRuntimeConfig
+} from "../src/config/env.js";
 import { BudgetGuard } from "../src/core/budget.js";
 import { FlowMusicError, isFlowMusicError } from "../src/core/errors.js";
 
@@ -68,5 +74,41 @@ describe("BudgetGuard & Env config", () => {
     const cfg = resolveRuntimeConfig({}, { FLOW_MUSIC_MAX_CREDITS: "25", FLOW_MUSIC_NO_SPEND: "1" });
     expect(cfg.maxCredits).toBe(25);
     expect(cfg.noSpend).toBe(true);
+  });
+
+  it("strips embedded proxy credentials from display/server url and redacts invalid proxy errors", () => {
+    const proxy = resolveProxy({
+      FLOW_MUSIC_PROXY: "http://alice:s3cr3tPass@proxy.corp.local:7897"
+    });
+    expect(proxy).toEqual({
+      url: "http://proxy.corp.local:7897",
+      source: "FLOW_MUSIC_PROXY",
+      username: "alice",
+      password: "s3cr3tPass"
+    });
+    expect(proxy?.url).not.toContain("s3cr3tPass");
+
+    let caught: unknown;
+    try {
+      resolveProxy({
+        FLOW_MUSIC_PROXY: "ftp://alice:s3cr3tPass@proxy.corp.local:21"
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(isFlowMusicError(caught)).toBe(true);
+    expect((caught as FlowMusicError).message).not.toContain("s3cr3tPass");
+    expect((caught as FlowMusicError).message).toContain("[REDACTED]@");
+  });
+
+  it("validates CLI numeric flags strictly before spending credits", () => {
+    expect(parseCliPositiveInt("30", "--duration")).toBe(30);
+    expect(parseCliNonNegativeInt("0", "--offset")).toBe(0);
+    expect(parseCliNonNegativeNumber("2.5", "--estimated-credits")).toBe(2.5);
+
+    expect(() => parseCliPositiveInt("30s", "--duration")).toThrowError(/Invalid integer value/);
+    expect(() => parseCliPositiveInt("0", "--limit")).toThrowError(/positive integer/);
+    expect(() => parseCliNonNegativeInt("-1", "--offset")).toThrowError(/Invalid non-negative/);
+    expect(() => parseCliNonNegativeNumber("abc", "--estimated-credits")).toThrowError(/Invalid numeric/);
   });
 });

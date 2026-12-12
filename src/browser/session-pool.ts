@@ -22,6 +22,37 @@ export interface BrowserSessionPool {
   getStatus(): BrowserSessionPoolStatus;
 }
 
+function isPageUsable(page: Page | null | undefined): page is Page {
+  if (!page) {
+    return false;
+  }
+  if (typeof page.isClosed === "function") {
+    return !page.isClosed();
+  }
+  return true;
+}
+
+/**
+ * 从会话中获取可供当前任务使用的工作标签页。
+ * CDP 模式下强制使用独立专用标签页，避免劫持或覆盖用户已打开的第 1 个网页。
+ */
+export async function resolveWorkingPage(session: BrowserSession): Promise<Page> {
+  if (session.mode === "cdp") {
+    if (isPageUsable(session.dedicatedPage)) {
+      return session.dedicatedPage;
+    }
+    const created = await session.context.newPage();
+    session.dedicatedPage = created;
+    return created;
+  }
+
+  const existingPages = session.context.pages();
+  if (existingPages.length > 0 && existingPages[0]) {
+    return existingPages[0];
+  }
+  return await session.context.newPage();
+}
+
 /**
  * 创建单 Worker 浏览器会话复用池。
  *
@@ -118,8 +149,7 @@ export function createBrowserSessionPool(options: BrowserSessionPoolOptions): Br
   async function withPage<T>(task: (page: Page) => Promise<T>): Promise<T> {
     const session = await acquireSession();
     try {
-      const existingPages = session.context.pages();
-      const page = existingPages[0] ?? (await session.context.newPage());
+      const page = await resolveWorkingPage(session);
       return await task(page);
     } finally {
       if (options.idleTtlMs <= 0) {

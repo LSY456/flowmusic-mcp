@@ -75,7 +75,9 @@ export class SerialTaskQueue {
   }
 
   private async drain(): Promise<void> {
-    if (this.isDraining) return;
+    if (this.isDraining) {
+      return;
+    }
     this.isDraining = true;
 
     try {
@@ -91,9 +93,10 @@ export class SerialTaskQueue {
   private async executeEntry(entry: InternalQueueEntry<unknown>): Promise<void> {
     const { input, record } = entry;
     // 核心安全不变量：计费任务（billed: true）绝不允许自动重试。
-    const allowedAttempts = input.billed
-      ? 1
-      : 1 + Math.max(0, Math.floor(input.maxRetries ?? 0));
+    let allowedAttempts = 1;
+    if (!input.billed) {
+      allowedAttempts = 1 + Math.max(0, Math.floor(input.maxRetries ?? 0));
+    }
 
     record.state = "running";
     record.startedAt = new Date().toISOString();
@@ -120,12 +123,18 @@ export class SerialTaskQueue {
       }
     }
 
+    let fallbackCharged: "maybe" | "no" = "no";
+    let fallbackNextAction = "Inspect the error details and retry the operation.";
+    if (input.billed) {
+      fallbackCharged = "maybe";
+      fallbackNextAction =
+        "Verify whether credits were deducted in your Flow Music / Gemini Music history before retrying manually.";
+    }
+
     const structuredError = toFlowMusicError(lastError, {
       code: "TASK_FAILED",
-      charged: input.billed ? "maybe" : "no",
-      next_action: input.billed
-        ? "Verify whether credits were deducted in your Flow Music / Gemini Music history before retrying manually."
-        : "Inspect the error details and retry the operation.",
+      charged: fallbackCharged,
+      next_action: fallbackNextAction,
       details: {
         taskId: record.id,
         label: record.label,

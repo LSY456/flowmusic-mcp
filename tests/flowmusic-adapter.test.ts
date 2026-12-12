@@ -337,4 +337,112 @@ describe("FlowMusicAdapter", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("falls back to waitForRequest Bearer capture when localStorage has no token and refreshes expired JWT", async () => {
+    const adapter = new FlowMusicAdapter();
+    const getMock = vi.fn().mockResolvedValue(
+      toPlaywrightResponse({ status: 200, json: { data: { credits_remaining: 500 } } })
+    );
+    const reloadMock = vi.fn().mockResolvedValue(null);
+    let evalCalls = 0;
+
+    // 场景 1：localStorage 发现过期 JWT，触发 page.reload() 后拿到新 Token
+    const pageWithExpiredJwt = {
+      goto: vi.fn().mockResolvedValue(null),
+      reload: reloadMock,
+      url: () => "https://www.flowmusic.app/",
+      evaluate: vi.fn().mockImplementation(async () => {
+        evalCalls += 1;
+        if (evalCalls === 1) {
+          return { token: null, expired: true };
+        }
+        return { token: "refreshed-jwt-token", expired: false };
+      }),
+      context: () => ({ request: { get: getMock } })
+    } as unknown as Page;
+
+    const refreshedCredits = await adapter.getCredits(pageWithExpiredJwt);
+    expect(refreshedCredits.creditsRemaining).toBe(500);
+    expect(reloadMock).toHaveBeenCalledTimes(1);
+    expect(getMock).toHaveBeenLastCalledWith(
+      "https://www.flowmusic.app/__api/billing/credits",
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: "Bearer refreshed-jwt-token" })
+      })
+    );
+
+    // 场景 2：localStorage 完全为空，回退到 waitForRequest 截获页面请求头
+    const pageWithWaitForRequest = {
+      goto: vi.fn().mockResolvedValue(null),
+      url: () => "https://www.flowmusic.app/",
+      evaluate: vi.fn().mockResolvedValue({ token: null, expired: false }),
+      waitForRequest: vi.fn().mockResolvedValue({
+        headers: () => ({ authorization: "Bearer intercepted-live-token" })
+      }),
+      context: () => ({ request: { get: getMock } })
+    } as unknown as Page;
+
+    await adapter.getCredits(pageWithWaitForRequest);
+    expect(getMock).toHaveBeenLastCalledWith(
+      "https://www.flowmusic.app/__api/billing/credits",
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: "Bearer intercepted-live-token" })
+      })
+    );
+  });
+
+  it("preserves charged=yes and trackId in error.details if auto-download fails after song creation", async () => {
+    const adapter = new FlowMusicAdapter({ pollIntervalMs: 1 });
+    let creditsCalls = 0;
+
+    const { page, postMock } = createMockPage({
+      onPost: () => ({ status: 200, json: { job_id: "job-dl-fail" } }),
+      onGet: (url) => {
+        if (url.includes("/__api/billing/credits")) {
+          creditsCalls += 1;
+          return { status: 200, json: { data: { credits_remaining: creditsCalls === 1 ? 515 : 510 } } };
+        }
+        if (url.includes("/__api/messages/job-dl-fail/stream")) {
+          return {
+            status: 200,
+            text: 'event: message\ndata: {"kind":"request","parts":[{"part_kind":"tool-return","tool_name":"audio__create_song","content":{"status":"success","clip_id":"bb1564ad-ed2a-4fd6-a04a-1785876a3dbc","operation_id":"op-dl-fail"}}]}'
+          };
+        }
+        if (url.includes("/__api/audio-create-song-status/op-dl-fail")) {
+          return { status: 200, json: { status: "complete", clip_id: "bb1564ad-ed2a-4fd6-a04a-1785876a3dbc" } };
+        }
+        if (url.includes("/__api/download/audio/")) {
+          return { status: 502, ok: false };
+        }
+        return { status: 200, json: [] };
+      }
+    });
+
+    // 非音频后缀在发起 POST 扣费前立即拦截
+    await expect(
+      adapter.generate(page, {
+        provider: "flowmusic",
+        prompt: "piano",
+        outputPath: "./package.json"
+      })
+    ).rejects.toMatchObject({ code: "INVALID_CONFIG", charged: "no" });
+    expect(postMock).toHaveBeenCalledTimes(0);
+
+    let caught: unknown;
+    try {
+      await adapter.generate(page, {
+        provider: "flowmusic",
+        prompt: "piano",
+        outputPath: "./out-fail.mp3"
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(isFlowMusicError(caught)).toBe(true);
+    const err = caught as FlowMusicError;
+    expect(err.charged).toBe("yes");
+    expect(err.details?.trackId).toBe("bb1564ad-ed2a-4fd6-a04a-1785876a3dbc");
+    expect(err.details?.operationId).toBe("op-dl-fail");
+  });
 });

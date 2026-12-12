@@ -1,12 +1,12 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import type { Page, Request } from "playwright-core";
 import { FlowMusicError, type ChargedStatus } from "../core/errors.js";
 import {
   applyBgmPreset,
   buildGflowAudioHandoff,
-  resolveUniqueAudioOutputPath
+  resolveUniqueAudioOutputPath,
+  validateAudioOutputPath,
+  writeAudioFileAtomic
 } from "../core/media.js";
 import type {
   AudioFormat,
@@ -74,19 +74,26 @@ export function buildCreateSongToolCallPayload(request: GenerateMusicRequest): {
 } {
   const toolCallId = crypto.randomUUID();
   const prepared = applyBgmPreset(request.prompt, request.bgmPreset, request.instrumental);
-  let lyricsText = prepared.instrumental ? INSTRUMENTAL_MARKER : "";
+  let lyricsText = "";
+  if (prepared.instrumental) {
+    lyricsText = INSTRUMENTAL_MARKER;
+  }
 
   if (request.durationSeconds && request.durationSeconds > 0) {
     const mins = Math.floor(request.durationSeconds / 60);
     const secs = Math.floor(request.durationSeconds % 60);
     const endMarker = `[End - ${mins}:${String(secs).padStart(2, "0")}]`;
-    lyricsText = lyricsText ? `${lyricsText}\n${endMarker}` : endMarker;
+    if (lyricsText) {
+      lyricsText = `${lyricsText}\n${endMarker}`;
+    } else {
+      lyricsText = endMarker;
+    }
   }
 
-  const lyricsId =
-    lyricsText === INSTRUMENTAL_MARKER || lyricsText.trim() === ""
-      ? ""
-      : computeLyricsUuidV5(lyricsText);
+  let lyricsId = "";
+  if (lyricsText !== INSTRUMENTAL_MARKER && lyricsText.trim() !== "") {
+    lyricsId = computeLyricsUuidV5(lyricsText);
+  }
 
   const lyricsIdMap: Record<string, string> = {};
   if (lyricsId && lyricsText) {
@@ -137,7 +144,9 @@ export function parseToolCallSseEvents(rawSse: string): ParsedToolCallSse {
   const blocks = rawSse.split(/\r?\n\r?\n/);
 
   for (const block of blocks) {
-    if (!block.trim()) continue;
+    if (!block.trim()) {
+      continue;
+    }
     let eventName = "message";
     const dataLines: string[] = [];
 
@@ -149,7 +158,9 @@ export function parseToolCallSseEvents(rawSse: string): ParsedToolCallSse {
       }
     }
 
-    if (dataLines.length === 0) continue;
+    if (dataLines.length === 0) {
+      continue;
+    }
     const rawData = dataLines.join("\n");
     let parsed: Record<string, unknown>;
     try {
@@ -167,24 +178,122 @@ export function parseToolCallSseEvents(rawSse: string): ParsedToolCallSse {
       };
     } else if (eventName === "message" && parsed.kind === "request" && Array.isArray(parsed.parts)) {
       for (const rawPart of parsed.parts) {
-        if (!rawPart || typeof rawPart !== "object") continue;
+        if (!rawPart || typeof rawPart !== "object") {
+          continue;
+        }
         const part = rawPart as Record<string, unknown>;
-        if (part.part_kind !== "tool-return") continue;
+        if (part.part_kind !== "tool-return") {
+          continue;
+        }
 
         if (typeof part.content === "string") {
           result.toolReturnMessage = part.content;
         } else if (part.content && typeof part.content === "object") {
           const content = part.content as Record<string, unknown>;
-          if (typeof content.clip_id === "string") result.clipId = content.clip_id;
-          if (typeof content.operation_id === "string") result.operationId = content.operation_id;
-          if (typeof content.title === "string") result.title = content.title;
-          if (typeof content.status === "string") result.toolReturnStatus = content.status;
+          if (typeof content.clip_id === "string") {
+            result.clipId = content.clip_id;
+          }
+          if (typeof content.operation_id === "string") {
+            result.operationId = content.operation_id;
+          }
+          if (typeof content.title === "string") {
+            result.title = content.title;
+          }
+          if (typeof content.status === "string") {
+            result.toolReturnStatus = content.status;
+          }
         }
       }
     }
   }
 
   return result;
+}
+
+function isSameOriginUrl(currentUrl: string, targetBaseUrl: string): boolean {
+  try {
+    return new URL(currentUrl).origin === new URL(targetBaseUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 从页面 localStorage 读取 Supabase 会话 Token，同时校验 expires_at 防止长驻复用过期 JWT。
+ */
+async function readSupabaseTokenFromStorage(
+  page: Page
+): Promise<{ token: string | null; expired: boolean }> {
+  if (typeof page.evaluate !== "function") {
+    return { token: null, expired: false };
+  }
+
+  const evaluated: unknown = await page
+    .evaluate(() => {
+      let sawExpiredToken = false;
+
+      const inspectEntry = (raw: string | null): string | null => {
+        if (!raw) {
+          return null;
+        }
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          const nested = parsed.currentSession as Record<string, unknown> | undefined;
+          const target = nested && typeof nested === "object" ? nested : parsed;
+
+          const accessToken = target.access_token;
+          if (typeof accessToken !== "string" || accessToken.length <= 10) {
+            return null;
+          }
+
+          const expiresAtRaw = target.expires_at;
+          if (typeof expiresAtRaw === "number" && Number.isFinite(expiresAtRaw)) {
+            let expiresAtMs = expiresAtRaw;
+            if (expiresAtRaw < 1_000_000_000_000) {
+              expiresAtMs = expiresAtRaw * 1000;
+            }
+            // 提前 60 秒视为即将过期，触发页面刷新续期
+            if (Date.now() >= expiresAtMs - 60_000) {
+              sawExpiredToken = true;
+              return null;
+            }
+          }
+
+          return accessToken;
+        } catch {
+          // 忽略非 JSON 的 localStorage 键值
+          return null;
+        }
+      };
+
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i);
+        if (!key) {
+          continue;
+        }
+        if (/^sb-.*-auth-token$/i.test(key) || /supabase.*auth/i.test(key)) {
+          const token = inspectEntry(window.localStorage.getItem(key));
+          if (token) {
+            return { token, expired: false };
+          }
+        }
+      }
+
+      return { token: null, expired: sawExpiredToken };
+    })
+    .catch(() => null);
+
+  if (typeof evaluated === "string" && evaluated.length > 0) {
+    return { token: evaluated, expired: false };
+  }
+  if (evaluated && typeof evaluated === "object") {
+    const obj = evaluated as { token?: unknown; expired?: unknown };
+    return {
+      token: typeof obj.token === "string" ? obj.token : null,
+      expired: Boolean(obj.expired)
+    };
+  }
+  return { token: null, expired: false };
 }
 
 /**
@@ -194,7 +303,9 @@ export function parseToolCallSseEvents(rawSse: string): ParsedToolCallSse {
 async function resolveInMemoryAuthHeader(page: Page): Promise<string | null> {
   let capturedAuth: string | null = null;
   const onRequest = (req: Request) => {
-    if (capturedAuth) return;
+    if (capturedAuth) {
+      return;
+    }
     const url = req.url();
     if (!url.includes("flowmusic.app/__api/") && !url.includes("sb.flowmusic.app/auth/v1/")) {
       return;
@@ -210,7 +321,8 @@ async function resolveInMemoryAuthHeader(page: Page): Promise<string | null> {
   }
 
   try {
-    if (!page.url().startsWith(FLOW_MUSIC_BASE_URL)) {
+    const alreadyOnFlowMusic = isSameOriginUrl(page.url(), FLOW_MUSIC_BASE_URL);
+    if (!alreadyOnFlowMusic) {
       await page.goto(FLOW_MUSIC_BASE_URL, { waitUntil: "domcontentloaded", timeout: 30_000 });
     }
 
@@ -218,41 +330,20 @@ async function resolveInMemoryAuthHeader(page: Page): Promise<string | null> {
       return null;
     }
 
-    // 优先从页面 localStorage 中读取 Supabase auth token（零额外网络开销）
-    if (typeof page.evaluate === "function") {
-      const tokenFromStorage = await page
-        .evaluate(() => {
-          const extractToken = (raw: string | null): string | null => {
-            if (!raw) return null;
-            try {
-              const parsed = JSON.parse(raw) as Record<string, unknown>;
-              if (typeof parsed.access_token === "string" && parsed.access_token.length > 10) {
-                return parsed.access_token;
-              }
-              const nested = parsed.currentSession as Record<string, unknown> | undefined;
-              if (nested && typeof nested.access_token === "string" && nested.access_token.length > 10) {
-                return nested.access_token;
-              }
-            } catch {
-              // ignore non-JSON storage entries
-            }
-            return null;
-          };
+    let storageState = await readSupabaseTokenFromStorage(page);
+    if (storageState.token) {
+      return `Bearer ${storageState.token}`;
+    }
 
-          for (let i = 0; i < window.localStorage.length; i += 1) {
-            const key = window.localStorage.key(i);
-            if (!key) continue;
-            if (/^sb-.*-auth-token$/i.test(key) || /supabase.*auth/i.test(key)) {
-              const token = extractToken(window.localStorage.getItem(key));
-              if (token) return token;
-            }
-          }
-          return null;
-        })
-        .catch(() => null);
-
-      if (tokenFromStorage) {
-        return `Bearer ${tokenFromStorage}`;
+    // 长驻会话池中若页面长时间未刷新且缓存 JWT 已过期，主动刷新一次页面触发前端静默续期
+    if (alreadyOnFlowMusic && storageState.expired && typeof page.reload === "function") {
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+      if (/accounts\.google\.com/i.test(page.url())) {
+        return null;
+      }
+      storageState = await readSupabaseTokenFromStorage(page);
+      if (storageState.token) {
+        return `Bearer ${storageState.token}`;
       }
     }
 
@@ -290,20 +381,33 @@ async function resolveInMemoryAuthHeader(page: Page): Promise<string | null> {
 }
 
 function buildApiHeaders(authHeader: string | null): Record<string, string> {
-  return {
-    referer: `${FLOW_MUSIC_BASE_URL}/`,
-    ...(authHeader ? { authorization: authHeader } : {})
+  const headers: Record<string, string> = {
+    referer: `${FLOW_MUSIC_BASE_URL}/`
   };
+  if (authHeader) {
+    headers.authorization = authHeader;
+  }
+  return headers;
 }
 
 function inferAudioFormat(request: DownloadTrackRequest): AudioFormat {
-  if (request.format) return request.format;
-  return request.outputPath.toLowerCase().endsWith(".wav") ? "wav" : "mp3";
+  if (request.format) {
+    return request.format;
+  }
+  if (request.outputPath.toLowerCase().endsWith(".wav")) {
+    return "wav";
+  }
+  return "mp3";
 }
 
 function determineChargedStatus(before: number | null, after: number | null): ChargedStatus {
-  if (before === null || after === null) return "maybe";
-  return after < before ? "yes" : "no";
+  if (before === null || after === null) {
+    return "maybe";
+  }
+  if (after < before) {
+    return "yes";
+  }
+  return "no";
 }
 
 /**
@@ -401,39 +505,58 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
     }
 
     const body = (await res.json()) as unknown;
-    const rawItems = Array.isArray(body)
-      ? body
-      : body && typeof body === "object" && Array.isArray((body as Record<string, unknown>).clips)
-        ? ((body as Record<string, unknown>).clips as unknown[])
-        : [];
+    let rawItems: unknown[] = [];
+    if (Array.isArray(body)) {
+      rawItems = body;
+    } else if (body && typeof body === "object") {
+      const maybeClips = (body as Record<string, unknown>).clips;
+      if (Array.isArray(maybeClips)) {
+        rawItems = maybeClips;
+      }
+    }
 
     const tracks: TrackSummary[] = [];
     for (const item of rawItems) {
-      if (!item || typeof item !== "object") continue;
+      if (!item || typeof item !== "object") {
+        continue;
+      }
       const clip = item as Record<string, unknown>;
-      if (typeof clip.id !== "string") continue;
+      if (typeof clip.id !== "string") {
+        continue;
+      }
 
       const durationObj = clip.duration as Record<string, unknown> | undefined;
-      const parsedDuration =
-        durationObj && durationObj.value !== undefined && durationObj.value !== null
-          ? Number(durationObj.value)
-          : undefined;
+      let durationSeconds: number | undefined;
+      if (durationObj && durationObj.value !== undefined && durationObj.value !== null) {
+        const parsedDuration = Number(durationObj.value);
+        if (Number.isFinite(parsedDuration)) {
+          durationSeconds = Math.round(parsedDuration * 100) / 100;
+        }
+      }
+
       const lyricsObj = clip.lyrics as Record<string, unknown> | undefined;
       const lyricsVal = lyricsObj?.value as Record<string, unknown> | undefined;
       const lyricsText = typeof lyricsVal?.text === "string" ? lyricsVal.text : undefined;
       const opObj = clip.operation as Record<string, unknown> | undefined;
 
+      let title = "Untitled";
+      if (typeof clip.title === "string" && clip.title) {
+        title = clip.title;
+      }
+
+      let instrumental: boolean | undefined;
+      if (lyricsText !== undefined) {
+        instrumental = lyricsText.trim() === INSTRUMENTAL_MARKER;
+      }
+
       tracks.push({
         trackId: clip.id,
         provider: "flowmusic",
-        title: typeof clip.title === "string" && clip.title ? clip.title : "Untitled",
-        durationSeconds:
-          parsedDuration !== undefined && Number.isFinite(parsedDuration)
-            ? Math.round(parsedDuration * 100) / 100
-            : undefined,
+        title,
+        durationSeconds,
         createdAt: typeof clip.created_at === "string" ? clip.created_at : undefined,
         soundPrompt: typeof opObj?.sound_prompt === "string" ? opObj.sound_prompt : undefined,
-        instrumental: lyricsText ? lyricsText.trim() === INSTRUMENTAL_MARKER : undefined,
+        instrumental,
         conversationId: typeof opObj?.conversation_id === "string" ? opObj.conversation_id : undefined,
         operationId: typeof clip.op_id === "string" ? clip.op_id : undefined,
         audioUrl: typeof clip.audio_url === "string" ? clip.audio_url : undefined,
@@ -445,6 +568,10 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
   }
 
   async generate(page: Page, request: GenerateMusicRequest): Promise<GenerateMusicResult> {
+    if (request.outputPath) {
+      validateAudioOutputPath(request.outputPath);
+    }
+
     const authHeader = await resolveInMemoryAuthHeader(page);
     if (!authHeader) {
       throw new FlowMusicError({
@@ -587,7 +714,12 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
           code: "TASK_FAILED",
           message: `Timed out waiting for Flow Music operation ${parsedSse.operationId} (clipId=${finalClipId}).`,
           charged: determineChargedStatus(creditsBefore, creditsAfter),
-          next_action: `Run \`flowmusic download --track-id ${finalClipId} --out ./track.mp3\` later once generation finishes.`
+          next_action: `Run \`flowmusic download --track-id ${finalClipId} --out ./track.mp3\` later once generation finishes.`,
+          details: {
+            trackId: finalClipId,
+            operationId: parsedSse.operationId,
+            ...(parsedSse.conversationId ? { conversationId: parsedSse.conversationId } : {})
+          }
         });
       }
 
@@ -616,8 +748,13 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       // 元数据补全失败不影响已生成的音轨结果
     }
 
-    const format: AudioFormat =
-      request.format ?? (request.outputPath?.toLowerCase().endsWith(".wav") ? "wav" : "mp3");
+    let format: AudioFormat = "mp3";
+    if (request.format) {
+      format = request.format;
+    } else if (request.outputPath && request.outputPath.toLowerCase().endsWith(".wav")) {
+      format = "wav";
+    }
+
     const targetPath = resolveUniqueAudioOutputPath({
       outputPath: request.outputPath,
       outputDir: request.outputDir,
@@ -628,35 +765,53 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
 
     let gflowAudio;
     if (targetPath) {
-      const downloaded = await this.downloadWithHeader(
-        page,
-        {
-          provider: "flowmusic",
+      // 歌曲此时已在服务端生成完毕，若本地下载失败必须保留真实扣费状态并携带 trackId 供 recover 免费找回
+      try {
+        const downloaded = await this.downloadWithHeader(
+          page,
+          {
+            provider: "flowmusic",
+            trackId: finalClipId,
+            outputPath: targetPath,
+            format
+          },
+          authHeader
+        );
+        track.localPath = downloaded.outputPath;
+        track.mimeType = downloaded.mimeType;
+        gflowAudio = buildGflowAudioHandoff({
+          audioPath: downloaded.outputPath,
           trackId: finalClipId,
-          outputPath: targetPath,
-          format
-        },
-        authHeader
-      );
-      track.localPath = downloaded.outputPath;
-      track.mimeType = downloaded.mimeType;
-      gflowAudio = buildGflowAudioHandoff({
-        audioPath: downloaded.outputPath,
-        trackId: finalClipId,
-        title: track.title,
-        format,
-        mimeType: downloaded.mimeType,
-        durationSeconds: track.durationSeconds,
-        instrumental: track.instrumental,
-        provider: "flowmusic"
-      });
+          title: track.title,
+          format,
+          mimeType: downloaded.mimeType,
+          durationSeconds: track.durationSeconds,
+          instrumental: track.instrumental,
+          provider: "flowmusic"
+        });
+      } catch (downloadErr) {
+        const creditsAfter = await this.safeReadCreditsRemaining(page, authHeader);
+        const reason = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
+        throw new FlowMusicError({
+          code: "TASK_FAILED",
+          message: `Track ${finalClipId} was generated, but automatic download failed: ${reason}`,
+          charged: determineChargedStatus(creditsBefore, creditsAfter),
+          next_action: `Run \`flowmusic recover --provider flowmusic --download-dir ./bgm-output\` or \`flowmusic download --track-id ${finalClipId} --out "${targetPath}"\` without spending credits again.`,
+          details: {
+            trackId: finalClipId,
+            operationId: parsedSse.operationId,
+            ...(parsedSse.conversationId ? { conversationId: parsedSse.conversationId } : {})
+          },
+          cause: downloadErr
+        });
+      }
     }
 
     const creditsAfter = await this.safeReadCreditsRemaining(page, authHeader);
-    const creditsUsed =
-      creditsBefore !== null && creditsAfter !== null
-        ? Math.max(0, creditsBefore - creditsAfter)
-        : undefined;
+    let creditsUsed: number | undefined;
+    if (creditsBefore !== null && creditsAfter !== null) {
+      creditsUsed = Math.max(0, creditsBefore - creditsAfter);
+    }
 
     return {
       provider: "flowmusic",
@@ -677,6 +832,7 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       });
     }
 
+    validateAudioOutputPath(request.outputPath);
     const authHeader = await resolveInMemoryAuthHeader(page);
     return this.downloadWithHeader(page, request, authHeader);
   }
@@ -707,8 +863,10 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
 
     const json = (await res.json()) as Record<string, unknown>;
     const data = json.data as Record<string, unknown> | undefined;
-    const remaining =
-      typeof data?.credits_remaining === "number" ? data.credits_remaining : null;
+    let remaining: number | null = null;
+    if (typeof data?.credits_remaining === "number") {
+      remaining = data.credits_remaining;
+    }
 
     return {
       provider: "flowmusic",
@@ -731,6 +889,7 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
     request: DownloadTrackRequest,
     authHeader: string | null
   ): Promise<DownloadTrackResult> {
+    const resolvedOutput = validateAudioOutputPath(request.outputPath);
     const format = inferAudioFormat(request);
     const downloadUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.downloadAudio(request.trackId, format)}`;
     const res = await page.context().request.get(downloadUrl, {
@@ -767,12 +926,13 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
     }
 
     const buffer = await res.body();
-    const resolvedOutput = path.resolve(request.outputPath);
-    fs.mkdirSync(path.dirname(resolvedOutput), { recursive: true });
-    fs.writeFileSync(resolvedOutput, buffer);
+    writeAudioFileAtomic(resolvedOutput, buffer);
 
-    const mimeType =
-      contentType.split(";")[0]?.trim() || (format === "wav" ? "audio/wav" : "audio/mpeg");
+    let defaultMime = "audio/mpeg";
+    if (format === "wav") {
+      defaultMime = "audio/wav";
+    }
+    const mimeType = contentType.split(";")[0]?.trim() || defaultMime;
 
     return {
       provider: "flowmusic",

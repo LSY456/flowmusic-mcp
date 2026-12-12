@@ -1,6 +1,19 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { Page } from "playwright-core";
+import type { MusicProviderAdapter } from "../adapters/base.js";
+import type { BudgetGuard } from "./budget.js";
+import { FlowMusicError, isFlowMusicError, type ChargedStatus } from "./errors.js";
+import {
+  applyBgmPreset,
+  resolveUniqueAudioOutputPath,
+  validateAudioOutputTarget
+} from "./media.js";
 import type {
+  AudioFormat,
+  GenerateMusicRequest,
+  GenerateMusicResult,
   JobLedgerRecord,
   ProviderId,
   RecoverCandidate,
@@ -10,6 +23,14 @@ import type {
 /** 远端记录与本地提交时间的容错窗口，用于匹配提交前已中断的生成任务 */
 const RECOVERY_EARLIEST_OFFSET_MS = 30_000;
 const RECOVERY_LATEST_OFFSET_MS = 15 * 60 * 1000;
+
+export interface RecoverSummary {
+  provider: ProviderId;
+  ledgerPath: string;
+  unfinishedCount: number;
+  matchedCount: number;
+  candidates: RecoverCandidate[];
+}
 
 /**
  * 向本地 JSONL 账本追加一条任务状态记录。
@@ -179,4 +200,190 @@ export function matchRecoverableTracks(
   }
 
   return candidates;
+}
+
+/**
+ * 统一执行带预算校验、输出路径预检和本地账本记录的计费生成流程（供 CLI 与 MCP 共享）。
+ */
+export async function runTrackedGeneration(options: {
+  ledgerPath: string;
+  allowedOutputDir?: string | null;
+  budget: BudgetGuard;
+  request: GenerateMusicRequest;
+  estimatedCredits: number;
+  operationLabel: string;
+  execute: () => Promise<GenerateMusicResult>;
+}): Promise<GenerateMusicResult> {
+  options.budget.assertCanSpend(options.estimatedCredits, options.operationLabel);
+
+  // 在扣费与写账本前预检输出文件路径或目录，防止因非法扩展名或目录越界导致白扣积分
+  validateAudioOutputTarget(options.request, options.allowedOutputDir);
+
+  const prepared = applyBgmPreset(
+    options.request.prompt,
+    options.request.bgmPreset,
+    options.request.instrumental
+  );
+  const now = new Date().toISOString();
+  const baseRecord: JobLedgerRecord = {
+    jobKey: crypto.randomUUID(),
+    provider: options.request.provider,
+    status: "submitted",
+    prompt: prepared.prompt,
+    title: options.request.title?.trim() || "Untitled",
+    instrumental: prepared.instrumental,
+    estimatedCredits: options.estimatedCredits,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  appendJobRecord(options.ledgerPath, baseRecord);
+
+  try {
+    const result = await options.execute();
+    const primaryTrack = result.tracks[0];
+
+    let charged: ChargedStatus = "maybe";
+    if (result.creditsUsed !== undefined) {
+      if (result.creditsUsed > 0) {
+        charged = "yes";
+      } else {
+        charged = "no";
+      }
+    }
+
+    appendJobRecord(options.ledgerPath, {
+      ...baseRecord,
+      status: "succeeded",
+      updatedAt: new Date().toISOString(),
+      trackId: primaryTrack?.trackId,
+      operationId: primaryTrack?.operationId,
+      conversationId: primaryTrack?.conversationId,
+      localPath: primaryTrack?.localPath,
+      creditsUsed: result.creditsUsed,
+      charged
+    });
+
+    return result;
+  } catch (err) {
+    let errorCode = "TASK_FAILED";
+    let charged: ChargedStatus = "maybe";
+    let partialTrackId: string | undefined;
+    let partialOperationId: string | undefined;
+    let partialConversationId: string | undefined;
+
+    if (isFlowMusicError(err)) {
+      errorCode = err.code;
+      charged = err.charged;
+      if (typeof err.details?.trackId === "string") {
+        partialTrackId = err.details.trackId;
+      }
+      if (typeof err.details?.operationId === "string") {
+        partialOperationId = err.details.operationId;
+      }
+      if (typeof err.details?.conversationId === "string") {
+        partialConversationId = err.details.conversationId;
+      }
+    }
+
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    appendJobRecord(options.ledgerPath, {
+      ...baseRecord,
+      status: "failed",
+      updatedAt: new Date().toISOString(),
+      trackId: partialTrackId,
+      operationId: partialOperationId,
+      conversationId: partialConversationId,
+      errorCode,
+      errorMessage,
+      charged
+    });
+
+    throw err;
+  }
+}
+
+/**
+ * 统一执行本地未完成账本与远端历史音轨的匹配及可选免费下载恢复（供 CLI 与 MCP 共享）。
+ */
+export async function executeLedgerRecovery(options: {
+  ledgerPath: string;
+  allowedOutputDir?: string | null;
+  provider: ProviderId;
+  limit: number;
+  downloadDir?: string;
+  format: AudioFormat;
+  adapter: MusicProviderAdapter;
+  runWithPage: <T>(fn: (page: Page) => Promise<T>) => Promise<T>;
+}): Promise<RecoverSummary> {
+  const unfinishedJobs = findUnfinishedBilledJobs(options.ledgerPath, options.provider);
+  if (unfinishedJobs.length === 0) {
+    return {
+      provider: options.provider,
+      ledgerPath: options.ledgerPath,
+      unfinishedCount: 0,
+      matchedCount: 0,
+      candidates: []
+    };
+  }
+
+  if (!options.adapter.listTracks) {
+    throw new FlowMusicError({
+      code: "ADAPTER_NOT_IMPLEMENTED",
+      message: `Provider "${options.provider}" does not support track history listing for recovery.`,
+      charged: "no",
+      next_action: 'Use provider "flowmusic" to recover unfinished tracks.'
+    });
+  }
+
+  const candidates = await options.runWithPage(async (page) => {
+    const remoteTracks = await options.adapter.listTracks!(page, {
+      limit: options.limit,
+      offset: 0
+    });
+    const matched = matchRecoverableTracks(unfinishedJobs, remoteTracks);
+
+    if (options.downloadDir && matched.length > 0) {
+      for (const candidate of matched) {
+        const outputPath = resolveUniqueAudioOutputPath({
+          outputDir: options.downloadDir,
+          title: candidate.matchedTrack.title,
+          trackId: candidate.matchedTrack.trackId,
+          format: options.format,
+          allowedOutputDir: options.allowedOutputDir
+        });
+        if (!outputPath) {
+          continue;
+        }
+
+        const downloaded = await options.adapter.download(page, {
+          provider: options.provider,
+          trackId: candidate.matchedTrack.trackId,
+          outputPath,
+          format: options.format
+        });
+
+        candidate.downloadedPath = downloaded.outputPath;
+        appendJobRecord(options.ledgerPath, {
+          ...candidate.job,
+          status: "recovered",
+          updatedAt: new Date().toISOString(),
+          trackId: candidate.matchedTrack.trackId,
+          operationId: candidate.matchedTrack.operationId ?? candidate.job.operationId,
+          conversationId: candidate.matchedTrack.conversationId ?? candidate.job.conversationId,
+          localPath: downloaded.outputPath
+        });
+      }
+    }
+
+    return matched;
+  });
+
+  return {
+    provider: options.provider,
+    ledgerPath: options.ledgerPath,
+    unfinishedCount: unfinishedJobs.length,
+    matchedCount: candidates.length,
+    candidates
+  };
 }

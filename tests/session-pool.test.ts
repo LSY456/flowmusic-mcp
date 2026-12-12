@@ -1,7 +1,7 @@
 import type { Page } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
 import type { BrowserSession } from "../src/browser/chrome.js";
-import { createBrowserSessionPool } from "../src/browser/session-pool.js";
+import { createBrowserSessionPool, resolveWorkingPage } from "../src/browser/session-pool.js";
 
 function createFakeSession(id: number) {
   let closed = false;
@@ -158,5 +158,25 @@ describe("BrowserSessionPool (reuse & idle TTL)", () => {
     await pool.withPage(async () => "done");
     expect(fake.session.close).toHaveBeenCalledTimes(1);
     expect(pool.getStatus().active).toBe(false);
+  });
+
+  it("isolates CDP mode onto dedicatedPage without hijacking existingPages[0]", async () => {
+    const userTab = { id: "user-active-tab", isClosed: () => false } as unknown as Page;
+    const dedicatedTab = { id: "dedicated-mcp-tab", isClosed: () => false } as unknown as Page;
+
+    const cdpSession: BrowserSession = {
+      browser: null,
+      executablePath: null,
+      mode: "cdp",
+      dedicatedPage: dedicatedTab,
+      context: {
+        pages: () => [userTab, dedicatedTab],
+        newPage: async () => dedicatedTab
+      } as unknown as BrowserSession["context"],
+      close: vi.fn(async () => {})
+    };
+
+    const chosen = await resolveWorkingPage(cdpSession);
+    expect((chosen as unknown as { id: string }).id).toBe("dedicated-mcp-tab");
   });
 });

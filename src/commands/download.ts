@@ -1,5 +1,7 @@
 import { launchPersistentBrowser } from "../browser/chrome.js";
+import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
+import { validateAudioOutputPath } from "../core/media.js";
 import type { AudioFormat, ProviderId } from "../core/types.js";
 import { createDefaultRegistry } from "../mcp/server.js";
 
@@ -12,6 +14,7 @@ export async function runDownloadCommand(options: {
   userDataDir?: string;
 }): Promise<void> {
   const config = resolveRuntimeConfig({ userDataDir: options.userDataDir });
+  validateAudioOutputPath(options.out, config.allowedOutputDir);
   const registry = createDefaultRegistry();
   const adapter = registry.get(options.provider);
 
@@ -24,7 +27,7 @@ export async function runDownloadCommand(options: {
   });
 
   try {
-    const page = session.context.pages()[0] ?? (await session.context.newPage());
+    const page = await resolveWorkingPage(session);
     const result = await adapter.download(page, {
       provider: options.provider,
       trackId: options.trackId,

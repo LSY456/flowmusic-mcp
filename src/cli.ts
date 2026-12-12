@@ -9,7 +9,12 @@ import { runHistoryCommand } from "./commands/history.js";
 import { runMcpCommand } from "./commands/mcp.js";
 import { runProbe } from "./commands/probe.js";
 import { runRecoverCommand } from "./commands/recover.js";
-import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK } from "./config/env.js";
+import {
+  DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK,
+  parseCliNonNegativeInt,
+  parseCliNonNegativeNumber,
+  parseCliPositiveInt
+} from "./config/env.js";
 import { isFlowMusicError } from "./core/errors.js";
 import type { AudioFormat, BgmPresetId, ProviderId } from "./core/types.js";
 
@@ -88,8 +93,8 @@ program
   .command("history")
   .description("List recent generated tracks and clip IDs (zero credit cost)")
   .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
-  .option("-l, --limit <n>", "Maximum number of tracks to list", (v) => Number(v), 20)
-  .option("--offset <n>", "Pagination offset", (v) => Number(v), 0)
+  .option("-l, --limit <n>", "Maximum number of tracks to list", (v) => parseCliPositiveInt(v, "--limit"), 20)
+  .option("--offset <n>", "Pagination offset", (v) => parseCliNonNegativeInt(v, "--offset"), 0)
   .option("--headed", "Show browser window during fetch", false)
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
   .action(
@@ -111,15 +116,17 @@ program
   .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
   .option("--title <title>", "Optional track title")
   .option("--bgm-preset <preset>", "Optional video BGM preset: vlog | cinematic | upbeat | ambient", parseBgmPreset)
-  .option("--duration <seconds>", "Optional target track duration in seconds", (v) => Number(v))
+  .option("--duration <seconds>", "Optional target track duration in seconds", (v) =>
+    parseCliPositiveInt(v, "--duration")
+  )
   .option("--instrumental", "Request instrumental-only track")
   .option("-o, --out <file>", "Optional local file path to auto-download the generated track")
   .option("--out-dir <dir>", "Optional directory to auto-download without overwriting existing files")
   .option("-f, --format <format>", "Download format: mp3 | wav", parseFormat)
   .option(
     "--estimated-credits <n>",
-    `Estimated credit cost for BudgetGuard check (default ${DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK})`,
-    (v) => Number(v),
+    "Estimated credit cost for BudgetGuard check",
+    (v) => parseCliNonNegativeNumber(v, "--estimated-credits"),
     DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK
   )
   .option("--no-spend", "Block credit-spending execution")
@@ -163,7 +170,7 @@ program
   .command("recover")
   .description("Check local job ledger against remote history to recover tracks without spending credits again")
   .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
-  .option("-l, --limit <n>", "Remote track history fetch limit", (v) => Number(v), 30)
+  .option("-l, --limit <n>", "Remote track history fetch limit", (v) => parseCliPositiveInt(v, "--limit"), 30)
   .option("--download-dir <dir>", "Auto-download matched tracks into this directory without overwriting")
   .option("-f, --format <format>", "Download format when --download-dir is set: mp3 | wav", parseFormat, "mp3")
   .option("--headed", "Show browser window during recovery", false)
@@ -208,7 +215,9 @@ program
   .description("Capture sanitized network requests and audio download hints into ./.probe-logs/")
   .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
   .option("-o, --out <dir>", "Output directory for sanitized probe logs", ".probe-logs")
-  .option("-d, --duration <seconds>", "Optional auto-stop duration in seconds", (v) => Number(v))
+  .option("-d, --duration <seconds>", "Optional auto-stop duration in seconds", (v) =>
+    parseCliPositiveInt(v, "--duration")
+  )
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
   .action(async (opts: { provider: ProviderId; out: string; duration?: number; userDataDir?: string }) => {
     await runProbe({

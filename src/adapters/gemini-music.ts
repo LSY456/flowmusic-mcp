@@ -6,7 +6,9 @@ import { FlowMusicError } from "../core/errors.js";
 import {
   applyBgmPreset,
   buildGflowAudioHandoff,
-  resolveUniqueAudioOutputPath
+  resolveUniqueAudioOutputPath,
+  validateAudioOutputPath,
+  writeAudioFileAtomic
 } from "../core/media.js";
 import type {
   AudioFormat,
@@ -209,24 +211,38 @@ async function downloadViaTrackButton(
   }
 
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  await download.saveAs(targetPath);
-  const stat = fs.statSync(targetPath);
-  if (stat.size < MIN_MEDIA_BYTES) {
-    return null;
-  }
+  const tempPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    await download.saveAs(tempPath);
+    const stat = fs.statSync(tempPath);
+    if (stat.size < MIN_MEDIA_BYTES) {
+      fs.unlinkSync(tempPath);
+      return null;
+    }
+    fs.renameSync(tempPath, targetPath);
 
-  const suggested = download.suggestedFilename().toLowerCase();
-  let mimeType = "audio/mpeg";
-  if (suggested.endsWith(".wav")) {
-    mimeType = "audio/wav";
-  } else if (suggested.endsWith(".mp4")) {
-    mimeType = "video/mp4";
-  }
+    const suggested = download.suggestedFilename().toLowerCase();
+    let mimeType = "audio/mpeg";
+    if (suggested.endsWith(".wav")) {
+      mimeType = "audio/wav";
+    } else if (suggested.endsWith(".mp4")) {
+      mimeType = "video/mp4";
+    }
 
-  return {
-    bytesWritten: stat.size,
-    mimeType
-  };
+    return {
+      bytesWritten: stat.size,
+      mimeType
+    };
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+    } catch {
+      // 忽略临时文件清理异常
+    }
+    throw err;
+  }
 }
 
 /**
@@ -440,6 +456,10 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
   }
 
   async generate(page: Page, request: GenerateMusicRequest): Promise<GenerateMusicResult> {
+    if (request.outputPath) {
+      validateAudioOutputPath(request.outputPath);
+    }
+
     const authStatus = await this.checkAuth(page);
     if (!authStatus.authenticated) {
       throw new FlowMusicError({
@@ -558,13 +578,16 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
       const title = request.title?.trim() || "Gemini Music Track";
 
       if (!trackReadyOnPage) {
+        let nextAction = "Check your Gemini history in browser before manually retrying to avoid duplicate usage.";
+        if (conversationId) {
+          nextAction = `Open https://gemini.google.com/app/${conversationId} or run \`flowmusic download --provider gemini-music --track-id ${trackId} --out ./track.mp3\` once ready.`;
+        }
         throw new FlowMusicError({
           code: "TASK_FAILED",
           message: `Timed out waiting for Gemini Music track card (conversationId=${conversationId ?? "unknown"}).`,
           charged: "maybe",
-          next_action: conversationId
-            ? `Open https://gemini.google.com/app/${conversationId} or run \`flowmusic download --provider gemini-music --track-id ${trackId} --out ./track.mp3\` once ready.`
-            : "Check your Gemini history in browser before manually retrying to avoid duplicate usage."
+          next_action: nextAction,
+          details: conversationId ? { trackId, conversationId } : { trackId }
         });
       }
 
@@ -596,8 +619,7 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
           track.mimeType = downloadedViaBtn.mimeType;
         } else if (interceptedAudio) {
           const audioData: CapturedAudioPayload = interceptedAudio;
-          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-          fs.writeFileSync(targetPath, audioData.buffer);
+          writeAudioFileAtomic(targetPath, audioData.buffer);
           track.localPath = targetPath;
           track.mimeType = audioData.mimeType;
         } else {
@@ -607,11 +629,11 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
               code: "TASK_FAILED",
               message: `Gemini created track ${trackId}, but automatic local download failed.`,
               charged: "yes",
-              next_action: `Run \`flowmusic download --provider gemini-music --track-id ${trackId} --out "${targetPath}"\` to retry downloading without regenerating.`
+              next_action: `Run \`flowmusic download --provider gemini-music --track-id ${trackId} --out "${targetPath}"\` to retry downloading without regenerating.`,
+              details: conversationId ? { trackId, conversationId } : { trackId }
             });
           }
-          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-          fs.writeFileSync(targetPath, fromMediaEl.buffer);
+          writeAudioFileAtomic(targetPath, fromMediaEl.buffer);
           track.localPath = targetPath;
           track.mimeType = fromMediaEl.mimeType;
         }
@@ -663,6 +685,7 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
       });
     }
 
+    const resolvedOutput = validateAudioOutputPath(request.outputPath);
     const conversationId = request.trackId.replace(/^gemini-/, "");
     const targetUrl = `${GEMINI_APP_BASE_URL}/${encodeURIComponent(conversationId)}`;
 
@@ -680,7 +703,6 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
       .waitForSelector(`${DOWNLOAD_TRACK_BUTTON_SELECTOR}, audio, video`, { timeout: 25_000 })
       .catch(() => {});
 
-    const resolvedOutput = path.resolve(request.outputPath);
     const format = inferFormatFromMimeOrPath("audio/mpeg", resolvedOutput, request.format);
     const durationSeconds = await readLatestPlayerDuration(page);
     const settleMs = Math.min(this.pollIntervalMs, 600);
@@ -708,8 +730,7 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     // 兜底：读取页面 <audio>/<video> 元素媒体源
     const fromElement = await readMediaFromPageElement(page, new Set<string>());
     if (fromElement) {
-      fs.mkdirSync(path.dirname(resolvedOutput), { recursive: true });
-      fs.writeFileSync(resolvedOutput, fromElement.buffer);
+      writeAudioFileAtomic(resolvedOutput, fromElement.buffer);
       return {
         provider: "gemini-music",
         trackId: request.trackId,
