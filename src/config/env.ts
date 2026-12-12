@@ -16,6 +16,7 @@ export interface RuntimeConfig {
   noSpend: boolean;
   probeLogDir: string;
   jobsLedgerPath: string;
+  browserIdleTtlMs: number;
 }
 
 /** Flow Music 实机核实的单首歌曲默认消耗积分 */
@@ -23,6 +24,9 @@ export const DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK = 5;
 
 /** 默认单次预算上限（可覆盖 2 首 Flow Music 生成，超出需显式调高） */
 export const DEFAULT_MAX_CREDITS = 10;
+
+/** MCP 浏览器会话默认空闲回收时间（3 分钟） */
+export const DEFAULT_BROWSER_IDLE_TTL_MS = 180_000;
 
 export function resolveProxy(env: NodeJS.ProcessEnv = process.env): ProxyConfig | null {
   const candidates: Array<ProxyConfig["source"]> = [
@@ -100,12 +104,33 @@ export function resolveNoSpend(cliNoSpend = false, env: NodeJS.ProcessEnv = proc
   return raw === "1" || raw === "true" || raw === "yes";
 }
 
+/**
+ * 解析 MCP 浏览器会话空闲回收毫秒数（设为 0 表示每次调用后立即关闭）。
+ */
+export function resolveBrowserIdleTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.FLOW_MUSIC_BROWSER_IDLE_MS?.trim();
+  if (!raw) {
+    return DEFAULT_BROWSER_IDLE_TTL_MS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid FLOW_MUSIC_BROWSER_IDLE_MS value: "${raw}"`,
+      charged: "no",
+      next_action: "Set FLOW_MUSIC_BROWSER_IDLE_MS to a non-negative integer in milliseconds (e.g. 180000 or 0)."
+    });
+  }
+  return Math.floor(parsed);
+}
+
 export function resolveRuntimeConfig(
   options: {
     noSpend?: boolean;
     userDataDir?: string;
     probeLogDir?: string;
     jobsLedgerPath?: string;
+    browserIdleTtlMs?: number;
   } = {},
   env: NodeJS.ProcessEnv = process.env
 ): RuntimeConfig {
@@ -119,6 +144,10 @@ export function resolveRuntimeConfig(
     probeLogDir: path.resolve(options.probeLogDir ?? ".probe-logs"),
     jobsLedgerPath: options.jobsLedgerPath
       ? path.resolve(options.jobsLedgerPath)
-      : resolveJobsLedgerPath(env)
+      : resolveJobsLedgerPath(env),
+    browserIdleTtlMs:
+      options.browserIdleTtlMs !== undefined
+        ? options.browserIdleTtlMs
+        : resolveBrowserIdleTtlMs(env)
   };
 }

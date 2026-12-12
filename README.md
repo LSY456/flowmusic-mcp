@@ -86,6 +86,7 @@ npx flowmusic probe --provider gemini-music
 | `HTTPS_PROXY` | 代理回退 | 无 |
 | `FLOW_MUSIC_USER_DATA_DIR` | 持久化 Chrome Profile 目录 | `~/.flowmusic-mcp/chrome-profile` |
 | `FLOW_MUSIC_LEDGER_PATH` | 本地计费任务 JSONL 账本路径 | `~/.flowmusic-mcp/jobs.jsonl` |
+| `FLOW_MUSIC_BROWSER_IDLE_MS` | MCP 浏览器会话空闲自动回收时间（毫秒，`0` 表示用完即关） | `180000` |
 | `FLOW_MUSIC_CHROME_PATH` | 手动指定本机 Chrome/Edge 可执行文件路径 | 自动探测 |
 | `FLOW_MUSIC_MAX_CREDITS` | 单次生成允许消耗的最大积分数（Flow Music 单首默认 5 积分） | `10` |
 | `FLOW_MUSIC_NO_SPEND` | 设为 `1`/`true` 时禁用所有消耗积分工具 | `false` |

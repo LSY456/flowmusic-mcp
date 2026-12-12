@@ -161,11 +161,17 @@ export async function launchPersistentBrowser(options: LaunchBrowserOptions): Pr
       }
     };
   } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isProfileLocked = /SingletonLock|ProcessSingleton|already in use|user data directory/i.test(rawMsg);
     throw new FlowMusicError({
       code: "BROWSER_LAUNCH_FAILED",
-      message: `Failed to launch ${detected.name} with profile ${options.userDataDir}.`,
+      message: isProfileLocked
+        ? `Browser profile is locked by another Chrome/Edge process: ${options.userDataDir}`
+        : `Failed to launch ${detected.name} with profile ${options.userDataDir}.`,
       charged: "no",
-      next_action: "Close any existing browser window using the same FLOW_MUSIC_USER_DATA_DIR and retry.",
+      next_action: isProfileLocked
+        ? "Close the other browser window using this profile, or set FLOW_MUSIC_CDP_URL to reuse an existing Chrome instance."
+        : "Close any existing browser window using the same FLOW_MUSIC_USER_DATA_DIR and retry.",
       cause: err
     });
   }

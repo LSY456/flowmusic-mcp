@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ProviderRegistry } from "../adapters/base.js";
-import { detectLocalBrowser, launchPersistentBrowser } from "../browser/chrome.js";
+import { detectLocalBrowser } from "../browser/chrome.js";
+import type { BrowserSessionPool } from "../browser/session-pool.js";
 import type { RuntimeConfig } from "../config/env.js";
 import type { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError, isFlowMusicError, toFlowMusicError } from "../core/errors.js";
@@ -78,6 +79,7 @@ export interface McpToolDependencies {
   budget: BudgetGuard;
   queue: SerialTaskQueue;
   registry: ProviderRegistry;
+  sessionPool: BrowserSessionPool;
 }
 
 export function selectToolsForMode(noSpend: boolean): ToolMetadata[] {
@@ -125,6 +127,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           proxy: deps.config.proxy,
           userDataDir: deps.config.userDataDir,
           jobsLedgerPath: deps.config.jobsLedgerPath,
+          browserPool: deps.sessionPool.getStatus(),
           noSpend: deps.config.noSpend,
           maxCredits: deps.config.maxCredits
         });
@@ -182,21 +185,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           const result = await deps.queue.enqueue({
             label: `credits:${args.provider}`,
             billed: false,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                return await adapter.getCredits!(page);
-              } finally {
-                await session.close();
-              }
-            }
+            run: async () => deps.sessionPool.withPage((page) => adapter.getCredits!(page))
           });
           return formatJsonResult({ ok: true, result });
         } catch (err) {
@@ -226,21 +215,10 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           const tracks = await deps.queue.enqueue({
             label: `history:${args.provider}`,
             billed: false,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                return await adapter.listTracks!(page, { limit: args.limit, offset: args.offset });
-              } finally {
-                await session.close();
-              }
-            }
+            run: async () =>
+              deps.sessionPool.withPage((page) =>
+                adapter.listTracks!(page, { limit: args.limit, offset: args.offset })
+              )
           });
           return formatJsonResult({ ok: true, count: tracks.length, tracks });
         } catch (err) {
@@ -282,16 +260,8 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           const candidates = await deps.queue.enqueue({
             label: `recover:${args.provider}`,
             billed: false,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
+            run: async () =>
+              deps.sessionPool.withPage(async (page) => {
                 const remoteTracks = await adapter.listTracks!(page, {
                   limit: args.limit,
                   offset: 0
@@ -329,10 +299,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
                   }
                 }
                 return matched;
-              } finally {
-                await session.close();
-              }
-            }
+              })
           });
 
           return formatJsonResult({
@@ -361,21 +328,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           const result = await deps.queue.enqueue({
             label: `download:${args.provider}:${args.trackId}`,
             billed: false,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                return await adapter.download(page, args);
-              } finally {
-                await session.close();
-              }
-            }
+            run: async () => deps.sessionPool.withPage((page) => adapter.download(page, args))
           });
           return formatJsonResult({ ok: true, result });
         } catch (err) {
@@ -416,21 +369,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           const result = await deps.queue.enqueue({
             label: `generate:${args.provider}`,
             billed: true,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                return await adapter.generate(page, args);
-              } finally {
-                await session.close();
-              }
-            }
+            run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, args))
           });
 
           const primaryTrack = result.tracks[0];

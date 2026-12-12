@@ -1,0 +1,53 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT_DIR = process.cwd();
+
+describe("npm package release & tarball safety", () => {
+  it("ships LICENSE, README, SPEC, and built dist/ while excluding local logs, audio, and secrets", () => {
+    const licensePath = path.join(ROOT_DIR, "LICENSE");
+    expect(fs.existsSync(licensePath)).toBe(true);
+    expect(fs.readFileSync(licensePath, "utf8")).toContain("MIT License");
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")) as {
+      name: string;
+      files: string[];
+      bin: Record<string, string>;
+      engines: { node: string };
+    };
+    expect(pkg.name).toBe("flowmusic-mcp");
+    expect(pkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "SPEC.md", "LICENSE"]));
+    expect(pkg.bin.flowmusic).toBe("./dist/cli.js");
+    expect(pkg.bin["flowmusic-mcp"]).toBe("./dist/cli.js");
+
+    const stdout =
+      process.platform === "win32"
+        ? execFileSync("cmd.exe", ["/d", "/s", "/c", "npm pack --dry-run --json"], {
+            cwd: ROOT_DIR,
+            encoding: "utf8"
+          })
+        : execFileSync("npm", ["pack", "--dry-run", "--json"], {
+            cwd: ROOT_DIR,
+            encoding: "utf8"
+          });
+    const parsed = JSON.parse(stdout) as Array<{ files: Array<{ path: string }> }>;
+    const packedPaths = (parsed[0]?.files ?? []).map((f) => f.path);
+
+    expect(packedPaths).toContain("package.json");
+    expect(packedPaths).toContain("LICENSE");
+    expect(packedPaths).toContain("README.md");
+    expect(packedPaths).toContain("SPEC.md");
+    expect(packedPaths).toContain("dist/cli.js");
+    expect(packedPaths).toContain("dist/index.js");
+
+    for (const filePath of packedPaths) {
+      expect(filePath).not.toMatch(/\.probe-logs/i);
+      expect(filePath).not.toMatch(/^test\.txt$/i);
+      expect(filePath).not.toMatch(/^\.env/i);
+      expect(filePath).not.toMatch(/\.(mp3|wav|m4a)$/i);
+      expect(filePath).not.toMatch(/^(src|tests)\//i);
+    }
+  });
+});
