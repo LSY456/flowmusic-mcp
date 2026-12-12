@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import { FlowMusicError } from "./errors.js";
 import type {
   AudioFormat,
   BgmPresetId,
   GflowAudioHandoff,
   ProviderId
 } from "./types.js";
+
+const ALLOWED_AUDIO_EXTENSIONS = new Set([".mp3", ".wav", ".m4a", ".ogg", ".aac", ".flac"]);
 
 export interface BgmPresetDefinition {
   id: BgmPresetId;
@@ -58,7 +61,11 @@ export function applyBgmPreset(
 
   const preset = BGM_PRESETS[bgmPreset];
   const combinedPrompt = `${cleanedPrompt}, ${preset.promptSuffix}`;
-  const finalInstrumental = instrumental !== undefined ? instrumental : preset.preferInstrumental;
+  let finalInstrumental = preset.preferInstrumental;
+  if (instrumental !== undefined) {
+    finalInstrumental = instrumental;
+  }
+
   return {
     prompt: combinedPrompt,
     instrumental: finalInstrumental
@@ -74,6 +81,59 @@ export function sanitizeFilenameSegment(raw: string): string {
 }
 
 /**
+ * 校验本地音频写入路径的扩展名与可选沙箱目录边界。
+ * 作用：阻止提示词注入借 outputPath 覆盖源码、配置或可执行文件。
+ */
+export function validateAudioOutputPath(
+  rawOutputPath: string,
+  allowedOutputDir?: string | null
+): string {
+  const resolved = path.resolve(rawOutputPath);
+  const ext = path.extname(resolved).toLowerCase();
+
+  if (!ALLOWED_AUDIO_EXTENSIONS.has(ext)) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Output path "${rawOutputPath}" must use a supported audio extension (${Array.from(ALLOWED_AUDIO_EXTENSIONS).join(", ")}).`,
+      charged: "no",
+      next_action: "Pass an output file path ending in .mp3 or .wav."
+    });
+  }
+
+  const sandboxDir = allowedOutputDir ?? process.env.FLOW_MUSIC_ALLOWED_OUTPUT_DIR?.trim() ?? null;
+  if (sandboxDir) {
+    const resolvedRoot = path.resolve(sandboxDir);
+    const relative = path.relative(resolvedRoot, resolved);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `Output path "${resolved}" is outside FLOW_MUSIC_ALLOWED_OUTPUT_DIR ("${resolvedRoot}").`,
+        charged: "no",
+        next_action: `Choose an output path inside "${resolvedRoot}" or adjust FLOW_MUSIC_ALLOWED_OUTPUT_DIR.`
+      });
+    }
+  }
+
+  return resolved;
+}
+
+/**
+ * 预检生成任务的目标输出路径或输出目录，确保在发起计费请求前拦截非法后缀与目录越界。
+ */
+export function validateAudioOutputTarget(
+  target: { outputPath?: string; outputDir?: string },
+  allowedOutputDir?: string | null
+): void {
+  if (target.outputPath) {
+    validateAudioOutputPath(target.outputPath, allowedOutputDir);
+  }
+  if (target.outputDir) {
+    const probeFile = path.join(path.resolve(target.outputDir), "probe.mp3");
+    validateAudioOutputPath(probeFile, allowedOutputDir);
+  }
+}
+
+/**
  * 计算音频落盘路径。
  * 指定 outputDir 时自动采用“标题-短ID.扩展名”命名，并在同名文件已存在时追加序号避免覆盖。
  */
@@ -83,9 +143,10 @@ export function resolveUniqueAudioOutputPath(options: {
   title?: string;
   trackId: string;
   format: AudioFormat;
+  allowedOutputDir?: string | null;
 }): string | undefined {
   if (options.outputPath) {
-    return path.resolve(options.outputPath);
+    return validateAudioOutputPath(options.outputPath, options.allowedOutputDir);
   }
   if (!options.outputDir) {
     return undefined;
@@ -103,7 +164,30 @@ export function resolveUniqueAudioOutputPath(options: {
     suffix += 1;
   }
 
-  return candidate;
+  return validateAudioOutputPath(candidate, options.allowedOutputDir);
+}
+
+/**
+ * 原子写入音频文件：先写同目录临时文件再重命名替换，防止异常中断留下半截损坏音频。
+ */
+export function writeAudioFileAtomic(targetPath: string, data: Buffer): void {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tempPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+
+  try {
+    fs.writeFileSync(tempPath, data);
+    fs.renameSync(tempPath, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+    } catch {
+      // 清理临时文件失败不应掩盖原始写盘异常
+    }
+    throw err;
+  }
 }
 
 /**

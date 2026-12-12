@@ -1,4 +1,5 @@
 import { launchPersistentBrowser } from "../browser/chrome.js";
+import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
 import { FlowMusicError } from "../core/errors.js";
 import type { ProviderId } from "../core/types.js";
@@ -31,7 +32,7 @@ export async function runCreditsCommand(options: {
   });
 
   try {
-    const page = session.context.pages()[0] ?? (await session.context.newPage());
+    const page = await resolveWorkingPage(session);
     const credits = await adapter.getCredits(page);
     process.stdout.write(`${JSON.stringify(credits, null, 2)}\n`);
   } finally {

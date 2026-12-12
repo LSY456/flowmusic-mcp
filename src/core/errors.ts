@@ -63,7 +63,9 @@ export function toFlowMusicError(
   error: unknown,
   fallback: Omit<FlowMusicErrorOptions, "message" | "cause">
 ): FlowMusicError {
-  if (isFlowMusicError(error)) return error;
+  if (isFlowMusicError(error)) {
+    return error;
+  }
   const message = error instanceof Error ? error.message : String(error);
   return new FlowMusicError({
     ...fallback,

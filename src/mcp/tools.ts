@@ -1,18 +1,13 @@
-import crypto from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ProviderRegistry } from "../adapters/base.js";
-import { detectLocalBrowser, launchPersistentBrowser } from "../browser/chrome.js";
+import { detectLocalBrowser } from "../browser/chrome.js";
+import type { BrowserSessionPool } from "../browser/session-pool.js";
 import type { RuntimeConfig } from "../config/env.js";
 import type { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError, isFlowMusicError, toFlowMusicError } from "../core/errors.js";
-import {
-  appendJobRecord,
-  findUnfinishedBilledJobs,
-  matchRecoverableTracks
-} from "../core/ledger.js";
-import { applyBgmPreset, resolveUniqueAudioOutputPath } from "../core/media.js";
+import { executeLedgerRecovery, runTrackedGeneration } from "../core/ledger.js";
+import { validateAudioOutputPath } from "../core/media.js";
 import type { SerialTaskQueue } from "../core/queue.js";
-import type { JobLedgerRecord } from "../core/types.js";
 import {
   CreditsInputShape,
   DoctorInputShape,
@@ -78,6 +73,7 @@ export interface McpToolDependencies {
   budget: BudgetGuard;
   queue: SerialTaskQueue;
   registry: ProviderRegistry;
+  sessionPool: BrowserSessionPool;
 }
 
 export function selectToolsForMode(noSpend: boolean): ToolMetadata[] {
@@ -92,13 +88,16 @@ function formatJsonResult(payload: unknown, isError = false) {
 }
 
 function formatToolError(err: unknown, fallbackCharged: "no" | "maybe" = "no") {
-  const structured = isFlowMusicError(err)
-    ? err.toStructuredError()
-    : toFlowMusicError(err, {
-        code: "TASK_FAILED",
-        charged: fallbackCharged,
-        next_action: "Inspect the error message and run `flowmusic doctor` to verify environment health."
-      }).toStructuredError();
+  let structured;
+  if (isFlowMusicError(err)) {
+    structured = err.toStructuredError();
+  } else {
+    structured = toFlowMusicError(err, {
+      code: "TASK_FAILED",
+      charged: fallbackCharged,
+      next_action: "Inspect the error message and run `flowmusic doctor` to verify environment health."
+    }).toStructuredError();
+  }
   return formatJsonResult({ ok: false, error: structured }, true);
 }
 
@@ -117,14 +116,25 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       DoctorInputShape,
       async () => {
         const browser = detectLocalBrowser(deps.config.chromePath);
+        let safeProxy = null;
+        if (deps.config.proxy) {
+          safeProxy = {
+            url: deps.config.proxy.url,
+            source: deps.config.proxy.source,
+            hasAuth: Boolean(deps.config.proxy.username)
+          };
+        }
+
         return formatJsonResult({
           ok: true,
           nodeVersion: process.version,
           platform: process.platform,
           browser: browser ?? null,
-          proxy: deps.config.proxy,
+          proxy: safeProxy,
           userDataDir: deps.config.userDataDir,
           jobsLedgerPath: deps.config.jobsLedgerPath,
+          allowedOutputDir: deps.config.allowedOutputDir,
+          browserPool: deps.sessionPool.getStatus(),
           noSpend: deps.config.noSpend,
           maxCredits: deps.config.maxCredits
         });
@@ -182,21 +192,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           const result = await deps.queue.enqueue({
             label: `credits:${args.provider}`,
             billed: false,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                return await adapter.getCredits!(page);
-              } finally {
-                await session.close();
-              }
-            }
+            run: async () => deps.sessionPool.withPage((page) => adapter.getCredits!(page))
           });
           return formatJsonResult({ ok: true, result });
         } catch (err) {
@@ -226,21 +222,10 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           const tracks = await deps.queue.enqueue({
             label: `history:${args.provider}`,
             billed: false,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                return await adapter.listTracks!(page, { limit: args.limit, offset: args.offset });
-              } finally {
-                await session.close();
-              }
-            }
+            run: async () =>
+              deps.sessionPool.withPage((page) =>
+                adapter.listTracks!(page, { limit: args.limit, offset: args.offset })
+              )
           });
           return formatJsonResult({ ok: true, count: tracks.length, tracks });
         } catch (err) {
@@ -258,89 +243,29 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       RecoverInputShape,
       async (args) => {
         try {
-          const unfinishedJobs = findUnfinishedBilledJobs(deps.config.jobsLedgerPath, args.provider);
-          if (unfinishedJobs.length === 0) {
-            return formatJsonResult({
-              ok: true,
-              provider: args.provider,
-              unfinishedCount: 0,
-              matchedCount: 0,
-              candidates: []
-            });
-          }
-
           const adapter = deps.registry.get(args.provider);
-          if (!adapter.listTracks) {
-            throw new FlowMusicError({
-              code: "ADAPTER_NOT_IMPLEMENTED",
-              message: `Provider "${args.provider}" does not support track recovery yet.`,
-              charged: "no",
-              next_action: 'Use provider "flowmusic" for track recovery.'
-            });
-          }
-
-          const candidates = await deps.queue.enqueue({
-            label: `recover:${args.provider}`,
-            billed: false,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                const remoteTracks = await adapter.listTracks!(page, {
-                  limit: args.limit,
-                  offset: 0
-                });
-                const matched = matchRecoverableTracks(unfinishedJobs, remoteTracks);
-
-                if (args.downloadDir && matched.length > 0) {
-                  for (const item of matched) {
-                    const outPath = resolveUniqueAudioOutputPath({
-                      outputDir: args.downloadDir,
-                      title: item.matchedTrack.title,
-                      trackId: item.matchedTrack.trackId,
-                      format: args.format
-                    });
-                    if (!outPath) {
-                      continue;
-                    }
-
-                    const downloaded = await adapter.download(page, {
-                      provider: args.provider,
-                      trackId: item.matchedTrack.trackId,
-                      outputPath: outPath,
-                      format: args.format
-                    });
-                    item.downloadedPath = downloaded.outputPath;
-                    appendJobRecord(deps.config.jobsLedgerPath, {
-                      ...item.job,
-                      status: "recovered",
-                      updatedAt: new Date().toISOString(),
-                      trackId: item.matchedTrack.trackId,
-                      operationId: item.matchedTrack.operationId ?? item.job.operationId,
-                      conversationId: item.matchedTrack.conversationId ?? item.job.conversationId,
-                      localPath: downloaded.outputPath
-                    });
-                  }
-                }
-                return matched;
-              } finally {
-                await session.close();
-              }
-            }
+          const summary = await executeLedgerRecovery({
+            ledgerPath: deps.config.jobsLedgerPath,
+            allowedOutputDir: deps.config.allowedOutputDir,
+            provider: args.provider,
+            limit: args.limit,
+            downloadDir: args.downloadDir,
+            format: args.format,
+            adapter,
+            runWithPage: (fn) =>
+              deps.queue.enqueue({
+                label: `recover:${args.provider}`,
+                billed: false,
+                run: () => deps.sessionPool.withPage(fn)
+              })
           });
 
           return formatJsonResult({
             ok: true,
-            provider: args.provider,
-            unfinishedCount: unfinishedJobs.length,
-            matchedCount: candidates.length,
-            candidates
+            provider: summary.provider,
+            unfinishedCount: summary.unfinishedCount,
+            matchedCount: summary.matchedCount,
+            candidates: summary.candidates
           });
         } catch (err) {
           return formatToolError(err, "no");
@@ -357,25 +282,12 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       DownloadTrackInputShape,
       async (args) => {
         try {
+          validateAudioOutputPath(args.outputPath, deps.config.allowedOutputDir);
           const adapter = deps.registry.get(args.provider);
           const result = await deps.queue.enqueue({
             label: `download:${args.provider}:${args.trackId}`,
             billed: false,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                return await adapter.download(page, args);
-              } finally {
-                await session.close();
-              }
-            }
+            run: async () => deps.sessionPool.withPage((page) => adapter.download(page, args))
           });
           return formatJsonResult({ ok: true, result });
         } catch (err) {
@@ -393,71 +305,24 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       "Generate music via Flow Music or Gemini Music (subject to BudgetGuard, local ledger, and single-worker non-retrying queue).",
       GenerateMusicInputShape,
       async (args) => {
-        let baseLedgerRecord: JobLedgerRecord | null = null;
         try {
-          deps.budget.assertCanSpend(args.estimatedCredits, `flowmusic_generate:${args.provider}`);
           const adapter = deps.registry.get(args.provider);
-
-          const prepared = applyBgmPreset(args.prompt, args.bgmPreset, args.instrumental);
-          const now = new Date().toISOString();
-          baseLedgerRecord = {
-            jobKey: crypto.randomUUID(),
-            provider: args.provider,
-            status: "submitted",
-            prompt: prepared.prompt,
-            title: args.title?.trim() || "Untitled",
-            instrumental: prepared.instrumental,
+          const result = await runTrackedGeneration({
+            ledgerPath: deps.config.jobsLedgerPath,
+            allowedOutputDir: deps.config.allowedOutputDir,
+            budget: deps.budget,
+            request: args,
             estimatedCredits: args.estimatedCredits,
-            createdAt: now,
-            updatedAt: now
-          };
-          appendJobRecord(deps.config.jobsLedgerPath, baseLedgerRecord);
-
-          const result = await deps.queue.enqueue({
-            label: `generate:${args.provider}`,
-            billed: true,
-            run: async () => {
-              const session = await launchPersistentBrowser({
-                userDataDir: deps.config.userDataDir,
-                proxy: deps.config.proxy,
-                chromePath: deps.config.chromePath,
-                cdpUrl: deps.config.cdpUrl,
-                headless: true
-              });
-              try {
-                const page = session.context.pages()[0] ?? (await session.context.newPage());
-                return await adapter.generate(page, args);
-              } finally {
-                await session.close();
-              }
-            }
+            operationLabel: `flowmusic_generate:${args.provider}`,
+            execute: () =>
+              deps.queue.enqueue({
+                label: `generate:${args.provider}`,
+                billed: true,
+                run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, args))
+              })
           });
-
-          const primaryTrack = result.tracks[0];
-          appendJobRecord(deps.config.jobsLedgerPath, {
-            ...baseLedgerRecord,
-            status: "succeeded",
-            updatedAt: new Date().toISOString(),
-            trackId: primaryTrack?.trackId,
-            operationId: primaryTrack?.operationId,
-            conversationId: primaryTrack?.conversationId,
-            localPath: primaryTrack?.localPath,
-            creditsUsed: result.creditsUsed,
-            charged: result.creditsUsed === 0 ? "no" : "yes"
-          });
-
           return formatJsonResult({ ok: true, result });
         } catch (err) {
-          if (baseLedgerRecord) {
-            appendJobRecord(deps.config.jobsLedgerPath, {
-              ...baseLedgerRecord,
-              status: "failed",
-              updatedAt: new Date().toISOString(),
-              errorCode: isFlowMusicError(err) ? err.code : "TASK_FAILED",
-              errorMessage: err instanceof Error ? err.message : String(err),
-              charged: isFlowMusicError(err) ? err.charged : "maybe"
-            });
-          }
           return formatToolError(err, "maybe");
         }
       }

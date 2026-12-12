@@ -87,9 +87,11 @@ export function extractSafeHeaderKeys(headers: Record<string, string>): string[]
 
 export function summarizeJsonTopLevel(rawBody: string): Record<string, string> | string | null {
   const trimmed = rawBody.trim();
-  if (!trimmed) return null;
+  if (!trimmed) {
+    return null;
+  }
 
-  // Google XSSI prefix guard: )]}'
+  // 剥离 Google 接口常见的防 XSSI 前缀 )]}'
   const cleaned = trimmed.replace(/^\)\]\}'\s*/, "");
   if (!cleaned.startsWith("{") && !cleaned.startsWith("[")) {
     return null;
@@ -153,7 +155,7 @@ export function detectDownloadHint(
         reasons.push("url-keyword");
       }
     } catch {
-      // ignore unparseable URL
+      // 无法解析为标准 URL 时跳过路径关键字匹配
     }
   }
 

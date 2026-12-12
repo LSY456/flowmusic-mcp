@@ -9,7 +9,7 @@ export interface DoctorReport {
   node: { version: string; major: number; supported: boolean };
   platform: NodeJS.Platform;
   browser: { found: boolean; name?: string; executablePath?: string };
-  proxy: { configured: boolean; url?: string; source?: string; reachable?: boolean };
+  proxy: { configured: boolean; url?: string; source?: string; hasAuth?: boolean; reachable?: boolean };
   profile: { userDataDir: string; exists: boolean };
   budget: { maxCredits: number; noSpend: boolean };
   providers: ReturnType<ReturnType<typeof createDefaultRegistry>["listDescriptors"]>;
@@ -20,7 +20,9 @@ function checkTcpReachable(host: string, port: number, timeoutMs = 2000): Promis
     const socket = net.createConnection({ host, port });
     let settled = false;
     const finish = (ok: boolean) => {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
       settled = true;
       socket.destroy();
       resolve(ok);
@@ -41,28 +43,43 @@ export async function runDoctor(options: { json?: boolean; noSpend?: boolean } =
   if (config.proxy) {
     try {
       const parsed = new URL(config.proxy.url);
-      const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+      let defaultPort = 80;
+      if (parsed.protocol === "https:") {
+        defaultPort = 443;
+      }
+      const port = parsed.port ? Number(parsed.port) : defaultPort;
       proxyReachable = await checkTcpReachable(parsed.hostname, port);
     } catch {
       proxyReachable = false;
     }
   }
 
+  let browserSummary: DoctorReport["browser"] = { found: false };
+  if (browser) {
+    browserSummary = {
+      found: true,
+      name: browser.name,
+      executablePath: browser.executablePath
+    };
+  }
+
+  let proxySummary: DoctorReport["proxy"] = { configured: false };
+  if (config.proxy) {
+    proxySummary = {
+      configured: true,
+      url: config.proxy.url,
+      source: config.proxy.source,
+      hasAuth: Boolean(config.proxy.username),
+      reachable: proxyReachable
+    };
+  }
+
   const report: DoctorReport = {
-    ok: major >= 22 && Boolean(browser) && (proxyReachable !== false),
+    ok: major >= 22 && Boolean(browser) && proxyReachable !== false,
     node: { version: process.version, major, supported: major >= 22 },
     platform: process.platform,
-    browser: browser
-      ? { found: true, name: browser.name, executablePath: browser.executablePath }
-      : { found: false },
-    proxy: config.proxy
-      ? {
-          configured: true,
-          url: config.proxy.url,
-          source: config.proxy.source,
-          reachable: proxyReachable
-        }
-      : { configured: false },
+    browser: browserSummary,
+    proxy: proxySummary,
     profile: {
       userDataDir: config.userDataDir,
       exists: fs.existsSync(config.userDataDir)
@@ -79,21 +96,31 @@ export async function runDoctor(options: { json?: boolean; noSpend?: boolean } =
     return report;
   }
 
+  const nodeStatusText = report.node.supported ? "OK" : "FAIL: requires >=22";
+  let browserLine = "NOT FOUND (set FLOW_MUSIC_CHROME_PATH)";
+  if (report.browser.found) {
+    browserLine = `${report.browser.name} (${report.browser.executablePath})`;
+  }
+
+  let proxyLine = "none (set FLOW_MUSIC_PROXY or GFLOW_CLI_BROWSER_PROXY)";
+  if (report.proxy.configured) {
+    const reachText = report.proxy.reachable ? "reachable" : "UNREACHABLE";
+    const authSuffix = report.proxy.hasAuth ? ", auth=configured" : "";
+    proxyLine = `${report.proxy.url} via ${report.proxy.source} (${reachText}${authSuffix})`;
+  }
+
+  const profileStateText = report.profile.exists ? "exists" : "will be created on first login";
   const lines = [
     "flowmusic-mcp doctor",
-    `  Node.js : ${report.node.version} (${report.node.supported ? "OK" : "FAIL: requires >=22"})`,
-    `  Browser : ${report.browser.found ? `${report.browser.name} (${report.browser.executablePath})` : "NOT FOUND (set FLOW_MUSIC_CHROME_PATH)"}`,
-    `  Proxy   : ${
-      report.proxy.configured
-        ? `${report.proxy.url} via ${report.proxy.source} (${report.proxy.reachable ? "reachable" : "UNREACHABLE"})`
-        : "none (set FLOW_MUSIC_PROXY or GFLOW_CLI_BROWSER_PROXY)"
-    }`,
-    `  Profile : ${report.profile.userDataDir} (${report.profile.exists ? "exists" : "will be created on first login"})`,
+    `  Node.js : ${report.node.version} (${nodeStatusText})`,
+    `  Browser : ${browserLine}`,
+    `  Proxy   : ${proxyLine}`,
+    `  Profile : ${report.profile.userDataDir} (${profileStateText})`,
     `  Budget  : maxCredits=${report.budget.maxCredits}, noSpend=${report.budget.noSpend}`,
     "  Providers:"
   ];
-  for (const p of report.providers) {
-    lines.push(`    - ${p.id} (${p.baseUrl}) [protocolReady=${p.protocolReady}]`);
+  for (const provider of report.providers) {
+    lines.push(`    - ${provider.id} (${provider.baseUrl}) [protocolReady=${provider.protocolReady}]`);
   }
   process.stdout.write(`${lines.join("\n")}\n`);
   return report;

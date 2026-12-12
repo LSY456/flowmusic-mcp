@@ -3,6 +3,7 @@ export * from "./adapters/flowmusic.js";
 export * from "./adapters/gemini-music.js";
 export * from "./browser/chrome.js";
 export * from "./browser/sanitizer.js";
+export * from "./browser/session-pool.js";
 export * from "./config/env.js";
 export * from "./core/budget.js";
 export * from "./core/errors.js";

@@ -3,6 +3,7 @@ import path from "node:path";
 import readline from "node:readline";
 import type { Page, Response } from "playwright-core";
 import { launchPersistentBrowser } from "../browser/chrome.js";
+import { resolveWorkingPage } from "../browser/session-pool.js";
 import {
   detectDownloadHint,
   extractRpcIds,
@@ -26,7 +27,9 @@ export interface ProbeOptions {
 }
 
 function shouldInspectJson(contentType: string | null): boolean {
-  if (!contentType) return false;
+  if (!contentType) {
+    return false;
+  }
   return /json|javascript|text\/plain|grpc-web/i.test(contentType);
 }
 
@@ -158,7 +161,7 @@ export async function runProbe(options: ProbeOptions): Promise<string> {
   session.context.on("page", (newPage) => attachPageProbe(newPage, entries));
 
   try {
-    const page = session.context.pages()[0] ?? (await session.context.newPage());
+    const page = await resolveWorkingPage(session);
     await page.goto(adapter.descriptor.baseUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
 
     await new Promise<void>((resolve) => {
@@ -167,9 +170,13 @@ export async function runProbe(options: ProbeOptions): Promise<string> {
       let timer: NodeJS.Timeout | null = null;
 
       const done = () => {
-        if (finished) return;
+        if (finished) {
+          return;
+        }
         finished = true;
-        if (timer) clearTimeout(timer);
+        if (timer) {
+          clearTimeout(timer);
+        }
         rl.close();
         process.off("SIGINT", done);
         resolve();

@@ -2,11 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { BudgetGuard } from "../src/core/budget.js";
+import { FlowMusicError } from "../src/core/errors.js";
 import {
   appendJobRecord,
+  compactJobLedgerIfNeeded,
   findUnfinishedBilledJobs,
   matchRecoverableTracks,
-  readLatestJobRecords
+  readLatestJobRecords,
+  runTrackedGeneration
 } from "../src/core/ledger.js";
 import type { JobLedgerRecord, TrackSummary } from "../src/core/types.js";
 
@@ -128,5 +132,109 @@ describe("Local JSONL job ledger & recovery", () => {
     expect(matched[1]?.matchReason).toBe("operation_id");
     expect(matched[2]?.matchReason).toBe("title_and_time");
     expect(matched[2]?.matchedTrack.trackId).toBe("clip-3");
+  });
+
+  it("records partial trackId on post-creation download failure so recover finds it immediately", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowmusic-tracked-"));
+    const ledgerPath = path.join(tmpDir, "jobs.jsonl");
+    const budget = new BudgetGuard({ noSpend: false, maxCredits: 10 });
+
+    try {
+      await expect(
+        runTrackedGeneration({
+          ledgerPath,
+          budget,
+          request: { provider: "flowmusic", prompt: "lofi beat", title: "Rainy" },
+          estimatedCredits: 5,
+          operationLabel: "test_gen",
+          execute: async () => {
+            throw new FlowMusicError({
+              code: "TASK_FAILED",
+              message: "Track created, download failed",
+              charged: "yes",
+              next_action: "Run recover",
+              details: { trackId: "clip-created-99", operationId: "op-created-99" }
+            });
+          }
+        })
+      ).rejects.toThrowError(/download failed/);
+
+      const unfinished = findUnfinishedBilledJobs(ledgerPath, "flowmusic");
+      expect(unfinished).toHaveLength(1);
+      expect(unfinished[0]?.charged).toBe("yes");
+      expect(unfinished[0]?.trackId).toBe("clip-created-99");
+
+      const matched = matchRecoverableTracks(unfinished, [
+        { trackId: "clip-created-99", provider: "flowmusic", title: "Rainy" }
+      ]);
+      expect(matched).toHaveLength(1);
+      expect(matched[0]?.matchReason).toBe("track_id");
+
+      // outputDir 越出 allowedOutputDir 时必须在写账本和发起生成前拦截
+      let executeCalled = false;
+      await expect(
+        runTrackedGeneration({
+          ledgerPath,
+          allowedOutputDir: path.join(tmpDir, "sandbox"),
+          budget,
+          request: {
+            provider: "flowmusic",
+            prompt: "lofi beat",
+            outputDir: path.join(tmpDir, "outside")
+          },
+          estimatedCredits: 5,
+          operationLabel: "test_gen_sandbox",
+          execute: async () => {
+            executeCalled = true;
+            return { provider: "flowmusic", tracks: [] };
+          }
+        })
+      ).rejects.toMatchObject({ code: "INVALID_CONFIG", charged: "no" });
+      expect(executeCalled).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("compacts oversized ledger atomically while preserving all unfinished billed jobs", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowmusic-compact-"));
+    const ledgerPath = path.join(tmpDir, "jobs.jsonl");
+
+    try {
+      // 写入 1 条早期未完成任务 + 6 条已完成任务（共 7 行）
+      appendJobRecord(
+        ledgerPath,
+        makeRecord({
+          jobKey: "old-unfinished",
+          status: "submitted",
+          updatedAt: "2026-12-12T08:00:00.000Z"
+        })
+      );
+      for (let i = 1; i <= 6; i += 1) {
+        appendJobRecord(
+          ledgerPath,
+          makeRecord({
+            jobKey: `done-${i}`,
+            status: "succeeded",
+            updatedAt: `2026-12-12T09:0${i}:00.000Z`
+          })
+        );
+      }
+
+      const compacted = compactJobLedgerIfNeeded(ledgerPath, {
+        triggerLines: 5,
+        keepRecords: 2
+      });
+      expect(compacted).toBe(true);
+
+      const remaining = readLatestJobRecords(ledgerPath);
+      const keys = remaining.map((r) => r.jobKey);
+      expect(keys).toContain("old-unfinished");
+      expect(keys).toContain("done-6");
+      expect(keys).toContain("done-5");
+      expect(keys).not.toContain("done-1");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

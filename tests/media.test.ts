@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest";
 import {
   applyBgmPreset,
   buildGflowAudioHandoff,
-  resolveUniqueAudioOutputPath
+  resolveUniqueAudioOutputPath,
+  validateAudioOutputPath,
+  writeAudioFileAtomic
 } from "../src/core/media.js";
 
 describe("gflow-cli media handoff & BGM presets", () => {
@@ -62,5 +64,35 @@ describe("gflow-cli media handoff & BGM presets", () => {
     expect(handoff.mimeType).toBe("audio/mpeg");
     expect(handoff.durationSeconds).toBe(30);
     expect(handoff.instrumental).toBe(true);
+  });
+
+  it("rejects non-audio output extensions and paths escaping FLOW_MUSIC_ALLOWED_OUTPUT_DIR", () => {
+    expect(() => validateAudioOutputPath("./package.json")).toThrowError(/supported audio extension/);
+    expect(() => validateAudioOutputPath("./script.js")).toThrowError(/supported audio extension/);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowmusic-sandbox-"));
+    try {
+      const inside = validateAudioOutputPath(path.join(tmpDir, "ok.mp3"), tmpDir);
+      expect(inside).toBe(path.join(tmpDir, "ok.mp3"));
+
+      expect(() =>
+        validateAudioOutputPath(path.join(tmpDir, "..", "escaped.mp3"), tmpDir)
+      ).toThrowError(/outside FLOW_MUSIC_ALLOWED_OUTPUT_DIR/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes audio atomically without leaving temporary files behind", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowmusic-atomic-"));
+    const target = path.join(tmpDir, "track.mp3");
+    try {
+      const data = Buffer.from("ID3-atomic-write-test");
+      writeAudioFileAtomic(target, data);
+      expect(fs.readFileSync(target).equals(data)).toBe(true);
+      expect(fs.readdirSync(tmpDir)).toEqual(["track.mp3"]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

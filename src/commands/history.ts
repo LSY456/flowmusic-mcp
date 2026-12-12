@@ -1,4 +1,5 @@
 import { launchPersistentBrowser } from "../browser/chrome.js";
+import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
 import { FlowMusicError } from "../core/errors.js";
 import type { ProviderId } from "../core/types.js";
@@ -33,7 +34,7 @@ export async function runHistoryCommand(options: {
   });
 
   try {
-    const page = session.context.pages()[0] ?? (await session.context.newPage());
+    const page = await resolveWorkingPage(session);
     const tracks = await adapter.listTracks(page, {
       limit: options.limit,
       offset: options.offset
