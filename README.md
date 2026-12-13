@@ -141,6 +141,28 @@ npx flowmusic probe --provider gemini-music
 | `FLOW_MUSIC_MAX_CREDITS` | 单次生成允许消耗的最大积分数（Flow Music 单首默认 5 积分） | `10` |
 | `FLOW_MUSIC_NO_SPEND` | 设为 `1`/`true` 时禁用所有消耗积分工具 | `false` |
 
+## 架构与安全链路
+
+```mermaid
+flowchart LR
+  A["CLI / MCP Client"] --> B["BudgetGuard + dry-run + 路径沙箱"]
+  B --> C["SerialTaskQueue (单 Worker / 禁自动重试)"]
+  C --> D["jobs.jsonl 本地账本"]
+  C --> E["BrowserSessionPool (本机 Chrome/Edge + 统一代理)"]
+  E --> F1["Flow Music (5 积分 / MP3 & WAV)"]
+  E --> F2["Gemini Music (0 积分 / MP3)"]
+  F1 --> G["可选异步 ffmpeg 裁剪淡出 (--fit-duration)"]
+  F2 --> G
+  G --> H["gflowAudio -> gflow_video_assemble"]
+```
+
+## 内置 Agent Skill（即装即用）
+
+仓库与发布包内置 [skills/flowmusic-bgm/SKILL.md](skills/flowmusic-bgm/SKILL.md)，可直接复制到 Antigravity / Cursor / Claude Code 的 Skills 目录，引导 Agent 自动遵守：
+- 扣费前先执行 `dryRun: true` 预检预算、沙箱路径与本机 `ffmpeg`；
+- MCP 长任务优先使用 `flowmusic_submit` + `flowmusic_job_status`（支持进程重启后按 `jobId` 回查本地账本），彻底规避客户端超时；
+- 异常时先调 `flowmusic_recover`，严禁对 `charged: "yes" | "maybe"` 任务盲目重试。
+
 ## MCP 客户端配置示例
 
 ### Antigravity / Cursor / Claude Desktop

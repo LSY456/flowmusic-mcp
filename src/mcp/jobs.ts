@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
-import type { StructuredFlowMusicError } from "../core/errors.js";
+import type { FlowMusicErrorCode, StructuredFlowMusicError } from "../core/errors.js";
 import { readLatestJobRecords } from "../core/ledger.js";
-import type { GenerateMusicResult, ProviderId } from "../core/types.js";
+import type { GeneratedTrack, GenerateMusicResult, JobLedgerRecord, ProviderId } from "../core/types.js";
 
 export type AsyncJobStatus = "queued" | "running" | "succeeded" | "failed";
 
@@ -111,31 +111,97 @@ export function createAsyncJobStore(): AsyncJobStore {
         return { ...found };
       }
 
-      // 进程重启后内存中无记录时，按 jobKey 回退查询本地持久化账本
+      // 进程重启后内存中无记录时，按 jobId 精确键或 <jobId>:v<n> 多变体前缀回退查询本地账本
       if (!ledgerPath) {
         return null;
       }
-      const ledgerRecord = readLatestJobRecords(ledgerPath).find((r) => r.jobKey === jobId);
-      if (!ledgerRecord) {
+      const variantPrefix = `${jobId}:v`;
+      const matchedRecords: JobLedgerRecord[] = readLatestJobRecords(ledgerPath)
+        .filter((r) => r.jobKey === jobId || r.jobKey.startsWith(variantPrefix))
+        .sort((a, b) => a.jobKey.localeCompare(b.jobKey));
+      if (matchedRecords.length === 0) {
         return null;
       }
 
+      const firstRecord = matchedRecords[0]!;
+      let earliestCreatedAt = firstRecord.createdAt;
+      let latestUpdatedAt = firstRecord.updatedAt;
+      for (const record of matchedRecords) {
+        if (record.createdAt < earliestCreatedAt) {
+          earliestCreatedAt = record.createdAt;
+        }
+        if (record.updatedAt > latestUpdatedAt) {
+          latestUpdatedAt = record.updatedAt;
+        }
+      }
+      let completedVariants = 0;
+      let totalEstimatedCredits = 0;
+      let totalCreditsUsed = 0;
+      let hasCreditsUsed = false;
+      let failedRecord: JobLedgerRecord | undefined;
+      const recoveredTracks: GeneratedTrack[] = [];
+
+      for (const record of matchedRecords) {
+        totalEstimatedCredits += record.estimatedCredits;
+        if (record.creditsUsed !== undefined) {
+          totalCreditsUsed += record.creditsUsed;
+          hasCreditsUsed = true;
+        }
+        if (record.status === "succeeded" || record.status === "recovered") {
+          completedVariants += 1;
+        } else if (record.status === "failed") {
+          failedRecord = record;
+        }
+        if (record.trackId) {
+          recoveredTracks.push({
+            trackId: record.trackId,
+            provider: record.provider,
+            title: record.title,
+            localPath: record.localPath,
+            operationId: record.operationId,
+            conversationId: record.conversationId,
+            instrumental: record.instrumental
+          });
+        }
+      }
+
       let mappedStatus: AsyncJobStatus = "running";
-      if (ledgerRecord.status === "succeeded" || ledgerRecord.status === "recovered") {
-        mappedStatus = "succeeded";
-      } else if (ledgerRecord.status === "failed") {
+      if (failedRecord) {
         mappedStatus = "failed";
+      } else if (completedVariants === matchedRecords.length) {
+        mappedStatus = "succeeded";
+      }
+
+      let recoveredResult: GenerateMusicResult | undefined;
+      if (recoveredTracks.length > 0) {
+        recoveredResult = {
+          provider: firstRecord.provider,
+          tracks: recoveredTracks,
+          ...(hasCreditsUsed ? { creditsUsed: totalCreditsUsed } : {})
+        };
+      }
+
+      let recoveredError: StructuredFlowMusicError | undefined;
+      if (failedRecord) {
+        recoveredError = {
+          code: (failedRecord.errorCode as FlowMusicErrorCode) || "TASK_FAILED",
+          message: failedRecord.errorMessage || "Generation failed before restart.",
+          charged: failedRecord.charged ?? "maybe",
+          next_action: "Run `flowmusic_recover` to inspect or download any already-created tracks before retrying."
+        };
       }
 
       return {
-        jobId: ledgerRecord.jobKey,
-        provider: ledgerRecord.provider,
+        jobId,
+        provider: firstRecord.provider,
         status: mappedStatus,
-        variants: 1,
-        completedVariants: mappedStatus === "succeeded" ? 1 : 0,
-        totalEstimatedCredits: ledgerRecord.estimatedCredits,
-        createdAt: ledgerRecord.createdAt,
-        updatedAt: ledgerRecord.updatedAt
+        variants: matchedRecords.length,
+        completedVariants,
+        totalEstimatedCredits,
+        createdAt: earliestCreatedAt,
+        updatedAt: latestUpdatedAt,
+        ...(recoveredResult ? { result: recoveredResult } : {}),
+        ...(recoveredError ? { error: recoveredError } : {})
       };
     },
 
