@@ -7,13 +7,18 @@ import type { BudgetGuard } from "./budget.js";
 import { FlowMusicError, isFlowMusicError, type ChargedStatus } from "./errors.js";
 import {
   applyBgmPreset,
+  assertFfmpegAvailable,
+  buildVariantOutputPath,
+  fitAudioDurationWithFfmpeg,
   resolveUniqueAudioOutputPath,
   validateAudioOutputTarget
 } from "./media.js";
 import type {
   AudioFormat,
+  GenerateDryRunResult,
   GenerateMusicRequest,
   GenerateMusicResult,
+  GeneratedTrack,
   JobLedgerRecord,
   ProviderId,
   RecoverCandidate,
@@ -272,6 +277,258 @@ export function matchRecoverableTracks(
   }
 
   return candidates;
+}
+
+/** 单次命令允许串行生成的最大变体数，防止误传大数值意外消耗过多积分 */
+export const MAX_GENERATION_VARIANTS = 5;
+
+/**
+ * 校验生成变体数、时长对齐前置条件（目标时长、落盘路径、本机 ffmpeg）与输出路径沙箱。
+ * 所有拦截均在发起计费前完成，确保 charged 恒为 "no"。
+ */
+function validateGenerationPreconditions(options: {
+  request: GenerateMusicRequest;
+  allowedOutputDir?: string | null;
+  ffmpegPath?: string;
+}): { variants: number; resolvedFfmpegPath?: string } {
+  const variants = options.request.variants ?? 1;
+  if (!Number.isInteger(variants) || variants < 1 || variants > MAX_GENERATION_VARIANTS) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid variants (${String(variants)}); expected an integer between 1 and ${MAX_GENERATION_VARIANTS}.`,
+      charged: "no",
+      next_action: `Pass --variants with an integer between 1 and ${MAX_GENERATION_VARIANTS}.`
+    });
+  }
+
+  validateAudioOutputTarget(options.request, options.allowedOutputDir);
+  if (variants > 1 && options.request.outputPath) {
+    const firstVariantPath = buildVariantOutputPath(options.request.outputPath, 1, variants);
+    validateAudioOutputTarget({ outputPath: firstVariantPath }, options.allowedOutputDir);
+  }
+
+  let resolvedFfmpegPath: string | undefined;
+  if (options.request.fitDuration) {
+    if (!options.request.durationSeconds || options.request.durationSeconds <= 0) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: "--fit-duration requires a positive --duration <seconds> target.",
+        charged: "no",
+        next_action: "Pass both --duration <seconds> and --fit-duration (for example --duration 30 --fit-duration)."
+      });
+    }
+    if (!options.request.outputPath && !options.request.outputDir) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: "--fit-duration requires --out <file> or --out-dir <dir> so the audio file is saved locally.",
+        charged: "no",
+        next_action: "Add --out ./bgm.mp3 or --out-dir ./bgm-output when using --fit-duration."
+      });
+    }
+    resolvedFfmpegPath = assertFfmpegAvailable(options.ffmpegPath);
+  }
+
+  return { variants, resolvedFfmpegPath };
+}
+
+/**
+ * 预检生成参数、输出路径沙箱、总预算与本机 ffmpeg 可用性，不启动浏览器且不消耗积分。
+ */
+export function buildGenerateDryRunReport(options: {
+  allowedOutputDir?: string | null;
+  budget: BudgetGuard;
+  request: GenerateMusicRequest;
+  estimatedCredits: number;
+  operationLabel: string;
+  ffmpegPath?: string;
+}): GenerateDryRunResult {
+  const { variants, resolvedFfmpegPath } = validateGenerationPreconditions({
+    request: options.request,
+    allowedOutputDir: options.allowedOutputDir,
+    ffmpegPath: options.ffmpegPath
+  });
+
+  const totalEstimatedCredits = options.estimatedCredits * variants;
+  options.budget.assertCanSpend(totalEstimatedCredits, options.operationLabel);
+
+  const prepared = applyBgmPreset(
+    options.request.prompt,
+    options.request.bgmPreset,
+    options.request.instrumental
+  );
+
+  let format: AudioFormat = options.request.format ?? "mp3";
+  if (!options.request.format && options.request.outputPath?.toLowerCase().endsWith(".wav")) {
+    format = "wav";
+  }
+
+  return {
+    dryRun: true,
+    provider: options.request.provider,
+    variants,
+    estimatedCreditsPerTrack: options.estimatedCredits,
+    totalEstimatedCredits,
+    maxCredits: options.budget.maxCredits,
+    preparedPrompt: prepared.prompt,
+    instrumental: prepared.instrumental,
+    durationSeconds: options.request.durationSeconds,
+    fitDuration: Boolean(options.request.fitDuration),
+    ...(resolvedFfmpegPath ? { ffmpegPath: resolvedFfmpegPath } : {}),
+    ...(options.request.outputPath ? { outputPath: options.request.outputPath } : {}),
+    ...(options.request.outputDir ? { outputDir: options.request.outputDir } : {}),
+    format
+  };
+}
+
+/**
+ * 统一执行支持多变体串行与可选 ffmpeg 时长对齐的计费生成流程（供 CLI 与 MCP 共享）。
+ *
+ * 安全约束：
+ * 1. 先按 totalEstimatedCredits = estimatedCredits * variants 统一过 BudgetGuard，超限直接拦截。
+ * 2. 多变体严格串行执行，每个变体独立写入本地账本，绝不并发或自动重试。
+ * 3. 若中途失败或裁剪失败，保留已生成/已落盘的音频，并在 error.details 中返回 completedTracks。
+ */
+export async function runTrackedGenerationBatch(options: {
+  ledgerPath: string;
+  allowedOutputDir?: string | null;
+  budget: BudgetGuard;
+  request: GenerateMusicRequest;
+  estimatedCredits: number;
+  operationLabel: string;
+  ffmpegPath?: string;
+  executeVariant: (variantRequest: GenerateMusicRequest, variantIndex: number) => Promise<GenerateMusicResult>;
+}): Promise<GenerateMusicResult> {
+  const { variants, resolvedFfmpegPath } = validateGenerationPreconditions({
+    request: options.request,
+    allowedOutputDir: options.allowedOutputDir,
+    ffmpegPath: options.ffmpegPath
+  });
+
+  const totalEstimatedCredits = options.estimatedCredits * variants;
+  options.budget.assertCanSpend(totalEstimatedCredits, options.operationLabel);
+
+  const completedTracks: GeneratedTrack[] = [];
+  let totalCreditsUsed = 0;
+  let hasCreditsUsed = false;
+  let lastCreditsRemaining: number | null | undefined;
+  let primaryGflowAudio: GenerateMusicResult["gflowAudio"];
+
+  for (let variantIndex = 1; variantIndex <= variants; variantIndex += 1) {
+    let variantTitle = options.request.title;
+    if (variants > 1 && variantTitle) {
+      variantTitle = `${variantTitle} (v${variantIndex})`;
+    }
+
+    let variantOutputPath = options.request.outputPath;
+    if (variants > 1 && variantOutputPath) {
+      variantOutputPath = buildVariantOutputPath(variantOutputPath, variantIndex, variants);
+    }
+
+    const variantRequest: GenerateMusicRequest = {
+      ...options.request,
+      title: variantTitle,
+      outputPath: variantOutputPath,
+      variants: 1
+    };
+
+    try {
+      const result = await runTrackedGeneration({
+        ledgerPath: options.ledgerPath,
+        allowedOutputDir: options.allowedOutputDir,
+        budget: options.budget,
+        request: variantRequest,
+        estimatedCredits: options.estimatedCredits,
+        operationLabel:
+          variants > 1 ? `${options.operationLabel}#v${variantIndex}` : options.operationLabel,
+        execute: () => options.executeVariant(variantRequest, variantIndex)
+      });
+
+      if (result.creditsUsed !== undefined) {
+        totalCreditsUsed += result.creditsUsed;
+        hasCreditsUsed = true;
+      }
+      if (result.creditsRemaining !== undefined) {
+        lastCreditsRemaining = result.creditsRemaining;
+      }
+
+      if (options.request.fitDuration && options.request.durationSeconds) {
+        const targetSeconds = options.request.durationSeconds;
+        for (const track of result.tracks) {
+          if (!track.localPath) {
+            continue;
+          }
+          try {
+            fitAudioDurationWithFfmpeg({
+              audioPath: track.localPath,
+              targetSeconds,
+              ffmpegPath: resolvedFfmpegPath
+            });
+            track.durationSeconds = targetSeconds;
+            if (result.gflowAudio && result.gflowAudio.trackId === track.trackId) {
+              result.gflowAudio.durationSeconds = targetSeconds;
+            }
+          } catch (fitErr) {
+            const fitReason = fitErr instanceof Error ? fitErr.message : String(fitErr);
+            const charged: ChargedStatus =
+              result.creditsUsed !== undefined && result.creditsUsed > 0 ? "yes" : "maybe";
+            throw new FlowMusicError({
+              code: "TASK_FAILED",
+              message: `Track ${track.trackId} was generated and saved to "${track.localPath}", but --fit-duration failed: ${fitReason}`,
+              charged,
+              next_action: `Original audio is preserved at "${track.localPath}". Trim it locally or run \`flowmusic download --provider ${options.request.provider} --track-id ${track.trackId} --out "${track.localPath}" --fit-duration ${targetSeconds}\`.`,
+              details: {
+                trackId: track.trackId,
+                localPath: track.localPath,
+                completedTracks: [...completedTracks, ...result.tracks]
+              },
+              cause: fitErr
+            });
+          }
+        }
+      }
+
+      completedTracks.push(...result.tracks);
+      if (!primaryGflowAudio && result.gflowAudio) {
+        primaryGflowAudio = result.gflowAudio;
+      }
+    } catch (err) {
+      if (variants > 1 && completedTracks.length > 0) {
+        let errCode: FlowMusicError["code"] = "TASK_FAILED";
+        let errNextAction = "Inspect completedTracks and run `flowmusic recover` before retrying manually.";
+        let errDetails: Record<string, unknown> = {};
+        if (isFlowMusicError(err)) {
+          errCode = err.code;
+          errNextAction = err.next_action;
+          if (err.details) {
+            errDetails = err.details;
+          }
+        }
+        const errMessage = err instanceof Error ? err.message : String(err);
+
+        throw new FlowMusicError({
+          code: errCode,
+          message: `Variant ${variantIndex}/${variants} failed (${completedTracks.length} earlier track(s) succeeded): ${errMessage}`,
+          charged: "yes",
+          next_action: errNextAction,
+          details: {
+            ...errDetails,
+            failedVariant: variantIndex,
+            completedTracks
+          },
+          cause: err
+        });
+      }
+      throw err;
+    }
+  }
+
+  return {
+    provider: options.request.provider,
+    tracks: completedTracks,
+    ...(hasCreditsUsed ? { creditsUsed: totalCreditsUsed } : {}),
+    ...(lastCreditsRemaining !== undefined ? { creditsRemaining: lastCreditsRemaining } : {}),
+    ...(primaryGflowAudio ? { gflowAudio: primaryGflowAudio } : {})
+  };
 }
 
 /**

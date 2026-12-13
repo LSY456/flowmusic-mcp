@@ -84,7 +84,37 @@ npx flowmusic generate `
 npx flowmusic recover --provider flowmusic --download-dir ./bgm-output
 ```
 
-`generate` 与 `download` 输出均包含标准 `gflowAudio` 对象（含绝对路径 `audioPath`、`durationSeconds`、`mimeType`、`trackId`），可直接传给 `gflow-cli` 的视频合成工具（如 `gflow_video_assemble`）。
+### 3.1 与 `gflow-cli` 协同视频配乐工作流（预检 → 时长对齐 → 多变体挑选）
+
+```powershell
+# 1) 零扣费预检：校验参数、预设展开、总预算与本机 ffmpeg 可用性
+npx flowmusic generate `
+  --provider gemini-music `
+  --title "Product Launch 30s" `
+  --bgm-preset cinematic `
+  --prompt "modern ambient synth pulse" `
+  --duration 30 `
+  --fit-duration `
+  --variants 2 `
+  --out ./bgm-output/launch.mp3 `
+  --dry-run
+
+# 2) 实际串行生成 2 个变体并用本机 ffmpeg 精准裁剪 + 末尾淡出至 30s（自动落盘为 launch-v1.mp3 / launch-v2.mp3）
+npx flowmusic generate `
+  --provider gemini-music `
+  --title "Product Launch 30s" `
+  --bgm-preset cinematic `
+  --prompt "modern ambient synth pulse" `
+  --duration 30 `
+  --fit-duration `
+  --variants 2 `
+  --out ./bgm-output/launch.mp3
+
+# 3) 对已有音轨零积分重新下载并裁剪对齐至 15s
+npx flowmusic download --provider flowmusic --track-id <clip_id> --out ./bgm-15s.mp3 --fit-duration 15
+```
+
+`generate` 与 `download` 输出均包含标准 `gflowAudio` 对象（含绝对路径 `audioPath`、`durationSeconds`、`mimeType`、`trackId`），可直接将 `gflowAudio.audioPath` 传给 `gflow-cli` 的视频合成工具（如 `gflow_video_assemble`）。
 
 ### 4. 采集真实协议（脱敏）
 
@@ -106,6 +136,8 @@ npx flowmusic probe --provider gemini-music
 | `FLOW_MUSIC_LEDGER_PATH` | 本地计费任务 JSONL 账本路径 | `~/.flowmusic-mcp/jobs.jsonl` |
 | `FLOW_MUSIC_BROWSER_IDLE_MS` | MCP 浏览器会话空闲自动回收时间（毫秒，`0` 表示用完即关） | `180000` |
 | `FLOW_MUSIC_CHROME_PATH` | 手动指定本机 Chrome/Edge 可执行文件路径 | 自动探测 |
+| `FLOW_MUSIC_FFMPEG_PATH` | 手动指定本机 `ffmpeg` 路径（供 `--fit-duration` 裁剪与淡出使用） | 系统 `PATH` 中的 `ffmpeg` |
+| `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` | 可选：限制本地音频落盘目录的沙箱根路径 | 不限制 |
 | `FLOW_MUSIC_MAX_CREDITS` | 单次生成允许消耗的最大积分数（Flow Music 单首默认 5 积分） | `10` |
 | `FLOW_MUSIC_NO_SPEND` | 设为 `1`/`true` 时禁用所有消耗积分工具 | `false` |
 

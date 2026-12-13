@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { FlowMusicError } from "./errors.js";
@@ -165,6 +166,166 @@ export function resolveUniqueAudioOutputPath(options: {
   }
 
   return validateAudioOutputPath(candidate, options.allowedOutputDir);
+}
+
+/**
+ * 为多变体生成派生不互相覆盖的输出文件路径（如 bgm.mp3 -> bgm-v1.mp3, bgm-v2.mp3）。
+ */
+export function buildVariantOutputPath(
+  baseOutputPath: string,
+  variantIndex: number,
+  totalVariants: number
+): string {
+  if (totalVariants <= 1) {
+    return baseOutputPath;
+  }
+  const parsed = path.parse(baseOutputPath);
+  return path.join(parsed.dir, `${parsed.name}-v${variantIndex}${parsed.ext}`);
+}
+
+/**
+ * 检测本机可用的 ffmpeg 可执行路径（不引入任何第三方依赖）。
+ * 若调用方显式指定了路径或设置了 FLOW_MUSIC_FFMPEG_PATH，则严格校验该路径不静默回退；
+ * 未指定时默认查找系统 PATH 中的 ffmpeg。
+ */
+export function detectFfmpegPath(explicitPath?: string): string | null {
+  let candidate = "ffmpeg";
+  if (explicitPath !== undefined) {
+    const trimmed = explicitPath.trim();
+    if (!trimmed) {
+      return null;
+    }
+    candidate = trimmed;
+  } else {
+    const envPath = process.env.FLOW_MUSIC_FFMPEG_PATH?.trim();
+    if (envPath) {
+      candidate = envPath;
+    }
+  }
+
+  try {
+    execFileSync(candidate, ["-version"], {
+      stdio: "ignore",
+      timeout: 5_000
+    });
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 发起计费生成前断言本机存在可用 ffmpeg，避免扣费完成后才发现无法裁剪时长。
+ */
+export function assertFfmpegAvailable(explicitPath?: string): string {
+  const ffmpegPath = detectFfmpegPath(explicitPath);
+  if (!ffmpegPath) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "Local ffmpeg was not found, but --fit-duration requires ffmpeg to trim and fade audio.",
+      charged: "no",
+      next_action:
+        "Install ffmpeg (and add it to PATH), set FLOW_MUSIC_FFMPEG_PATH, or re-run without --fit-duration."
+    });
+  }
+  return ffmpegPath;
+}
+
+/**
+ * 构造调用 ffmpeg 裁剪并添加末尾淡出效果的参数数组（纯参数数组，杜绝 shell 注入）。
+ */
+export function buildFfmpegFitArgs(options: {
+  inputPath: string;
+  outputPath: string;
+  targetSeconds: number;
+  fadeOutSeconds: number;
+}): string[] {
+  const args = ["-y", "-v", "error", "-i", options.inputPath, "-t", String(options.targetSeconds)];
+
+  if (options.fadeOutSeconds > 0 && options.targetSeconds > options.fadeOutSeconds) {
+    const fadeStart = Math.round((options.targetSeconds - options.fadeOutSeconds) * 100) / 100;
+    args.push("-af", `afade=t=out:st=${fadeStart}:d=${options.fadeOutSeconds}`);
+  }
+
+  args.push(options.outputPath);
+  return args;
+}
+
+/**
+ * 使用本机 ffmpeg 将已落盘的音频精准裁剪至目标秒数并附加平滑末尾淡出。
+ * 先输出到同目录临时文件再原子替换，失败时清理临时文件并完整保留原音频。
+ */
+export function fitAudioDurationWithFfmpeg(options: {
+  audioPath: string;
+  targetSeconds: number;
+  fadeOutSeconds?: number;
+  ffmpegPath?: string;
+}): { targetSeconds: number; fadeOutSeconds: number; bytesWritten: number } {
+  if (!Number.isFinite(options.targetSeconds) || options.targetSeconds <= 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid fit-duration target (${String(options.targetSeconds)}s); must be a positive number.`,
+      charged: "no",
+      next_action: "Pass a positive duration in seconds (for example --duration 30 --fit-duration)."
+    });
+  }
+
+  const resolvedAudioPath = path.resolve(options.audioPath);
+  if (!fs.existsSync(resolvedAudioPath)) {
+    throw new FlowMusicError({
+      code: "TASK_FAILED",
+      message: `Cannot fit duration because audio file does not exist: ${resolvedAudioPath}`,
+      charged: "no",
+      next_action: "Verify the audio file path and retry."
+    });
+  }
+
+  const ffmpegBin = assertFfmpegAvailable(options.ffmpegPath);
+  let fadeOutSeconds = 0;
+  if (options.fadeOutSeconds !== undefined) {
+    fadeOutSeconds = Math.max(0, options.fadeOutSeconds);
+  } else if (options.targetSeconds > 2) {
+    fadeOutSeconds = Math.min(1.5, Math.round(options.targetSeconds * 0.2 * 100) / 100);
+  }
+
+  const parsed = path.parse(resolvedAudioPath);
+  const tempPath = path.join(parsed.dir, `${parsed.name}.fit-${process.pid}-${Date.now()}${parsed.ext}`);
+  const args = buildFfmpegFitArgs({
+    inputPath: resolvedAudioPath,
+    outputPath: tempPath,
+    targetSeconds: options.targetSeconds,
+    fadeOutSeconds
+  });
+
+  try {
+    execFileSync(ffmpegBin, args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      timeout: 60_000
+    });
+    fs.renameSync(tempPath, resolvedAudioPath);
+    const stat = fs.statSync(resolvedAudioPath);
+    return {
+      targetSeconds: options.targetSeconds,
+      fadeOutSeconds,
+      bytesWritten: stat.size
+    };
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+    } catch {
+      // 清理临时文件失败不应掩盖原始裁剪错误
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new FlowMusicError({
+      code: "TASK_FAILED",
+      message: `ffmpeg failed while trimming "${resolvedAudioPath}" to ${options.targetSeconds}s: ${detail}`,
+      charged: "no",
+      next_action: `Original audio was preserved at "${resolvedAudioPath}". Check ffmpeg installation and retry.`,
+      cause: err
+    });
+  }
 }
 
 /**

@@ -140,6 +140,11 @@ program
   .option("--duration <seconds>", "Optional target track duration in seconds", (v) =>
     parseCliPositiveInt(v, "--duration")
   )
+  .option("--fit-duration", "Trim and fade out downloaded audio to exact --duration using local ffmpeg", false)
+  .option("--variants <n>", "Generate N sequential variants (1..5), checked as total budget before starting", (v) =>
+    parseCliPositiveInt(v, "--variants")
+  )
+  .option("--dry-run", "Validate options, output sandbox, budget, and ffmpeg without launching browser or spending", false)
   .option("--instrumental", "Request instrumental-only track")
   .option("-o, --out <file>", "Optional local file path to auto-download the generated track")
   .option("--out-dir <dir>", "Optional directory to auto-download without overwriting existing files")
@@ -160,6 +165,9 @@ program
       title?: string;
       bgmPreset?: BgmPresetId;
       duration?: number;
+      fitDuration: boolean;
+      variants?: number;
+      dryRun: boolean;
       instrumental?: boolean;
       out?: string;
       outDir?: string;
@@ -175,6 +183,9 @@ program
         title: opts.title,
         bgmPreset: opts.bgmPreset,
         duration: opts.duration,
+        fitDuration: opts.fitDuration,
+        variants: opts.variants,
+        dryRun: opts.dryRun,
         instrumental: opts.instrumental,
         out: opts.out,
         outDir: opts.outDir,
@@ -216,6 +227,9 @@ program
   .requiredOption("-o, --out <file>", "Destination local file path (e.g. ./track.mp3 or ./track.wav)")
   .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
   .option("-f, --format <format>", "Audio format: mp3 | wav (inferred from --out extension if omitted)", parseFormat)
+  .option("--fit-duration <seconds>", "Trim and fade out downloaded audio to exact seconds using local ffmpeg", (v) =>
+    parseCliPositiveInt(v, "--fit-duration")
+  )
   .option("--headed", "Show browser window during download", false)
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
   .action(
@@ -224,6 +238,7 @@ program
       trackId: string;
       out: string;
       format?: AudioFormat;
+      fitDuration?: number;
       headed: boolean;
       userDataDir?: string;
     }) => {
