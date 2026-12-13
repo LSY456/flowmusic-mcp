@@ -317,4 +317,38 @@ describe("GeminiMusicAdapter.healthCheck", () => {
 
     expect(report.status).toBe("AUTH_REQUIRED");
   });
+
+  it("waits for lazily mounted Upload & tools button before declaring DRIFT", async () => {
+    let mounted = false;
+    const textbox = createGeminiLocator({ visible: true });
+    const tools = {
+      first: () => tools,
+      waitFor: vi.fn().mockImplementation(async () => {
+        mounted = true;
+      }),
+      isVisible: vi.fn().mockImplementation(async () => mounted),
+      click: vi.fn().mockResolvedValue(undefined)
+    };
+    const menu = createGeminiLocator({ count: 1, text: "Create music" });
+    const page = {
+      goto: vi.fn().mockResolvedValue(null),
+      url: () => "https://gemini.google.com/app",
+      waitForSelector: vi.fn().mockResolvedValue(null),
+      keyboard: { press: vi.fn().mockResolvedValue(undefined) },
+      evaluate: vi.fn().mockResolvedValue({
+        hasSignInLink: false,
+        hasAccountAvatar: true,
+        hasPromptTextbox: true
+      }),
+      locator: vi.fn((selector: string) => {
+        if (selector.includes('role="textbox"')) return textbox;
+        if (selector.includes("Upload & tools")) return tools;
+        return menu;
+      })
+    } as unknown as Page;
+
+    const report = await new GeminiMusicAdapter({ pollIntervalMs: 5 }).healthCheck(page);
+    expect(tools.waitFor).toHaveBeenCalledTimes(1);
+    expect(report.status).toBe("PASS");
+  });
 });

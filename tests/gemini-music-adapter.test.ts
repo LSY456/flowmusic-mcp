@@ -208,6 +208,13 @@ describe("GeminiMusicAdapter", () => {
   it("reports charged=maybe when generation times out after submission", async () => {
     const adapter = new GeminiMusicAdapter({ pollIntervalMs: 5 });
     const textboxLoc = createMockLocator({ visible: true });
+    const toolsLoc = createMockLocator({ visible: true });
+    const musicMenuLoc = createMockLocator({
+      visible: true,
+      count: 1,
+      text: "Create music",
+      ariaChecked: "false"
+    });
     const sendLoc = createMockLocator({ visible: true });
     const page = {
       goto: vi.fn().mockResolvedValue(null),
@@ -225,6 +232,8 @@ describe("GeminiMusicAdapter", () => {
       }),
       locator: vi.fn((selector: string) => {
         if (selector.includes('role="textbox"')) return textboxLoc;
+        if (selector.includes("Upload & tools")) return toolsLoc;
+        if (selector.includes('role="menuitemcheckbox"')) return musicMenuLoc;
         if (selector.includes("Send")) return sendLoc;
         return createMockLocator({ visible: false, count: 0 });
       })
@@ -244,6 +253,40 @@ describe("GeminiMusicAdapter", () => {
     expect(isFlowMusicError(caught)).toBe(true);
     expect((caught as FlowMusicError).code).toBe("TASK_FAILED");
     expect((caught as FlowMusicError).charged).toBe("maybe");
+  });
+
+  it("aborts with SITE_DRIFT and charged=no if Create music cannot be enabled before submit", async () => {
+    const adapter = new GeminiMusicAdapter({ pollIntervalMs: 5 });
+    const textboxLoc = createMockLocator({ visible: true });
+    const sendLoc = createMockLocator({ visible: true });
+    const page = {
+      goto: vi.fn().mockResolvedValue(null),
+      url: () => "https://gemini.google.com/app",
+      waitForSelector: vi.fn().mockResolvedValue(null),
+      on: vi.fn(),
+      off: vi.fn(),
+      keyboard: { press: vi.fn().mockResolvedValue(undefined) },
+      evaluate: vi.fn().mockImplementation(async (fn: unknown) => {
+        const src = String(fn);
+        if (src.includes("hasSignInLink")) {
+          return { hasSignInLink: false, hasAccountAvatar: true, hasPromptTextbox: true };
+        }
+        return [];
+      }),
+      locator: vi.fn((selector: string) => {
+        if (selector.includes('role="textbox"')) return textboxLoc;
+        if (selector.includes("Send")) return sendLoc;
+        return createMockLocator({ visible: false, count: 0 });
+      })
+    } as unknown as Page;
+
+    await expect(
+      adapter.generate(page, {
+        provider: "gemini-music",
+        prompt: "slow piano"
+      })
+    ).rejects.toMatchObject({ code: "SITE_DRIFT", charged: "no" });
+    expect(sendLoc.click).not.toHaveBeenCalled();
   });
 
   it("downloads MP3 from existing Gemini conversation and blocks invalid trackId", async () => {

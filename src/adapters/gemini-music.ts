@@ -349,20 +349,39 @@ async function readMediaFromPageElement(
   return null;
 }
 
+const TOOLS_BUTTON_WAIT_MS = 8_000;
+const TOOLS_MENU_WAIT_MS = 4_000;
+
+/**
+ * 等待“Upload & tools”按钮可见：Gemini 网页常在输入框挂载 1–2 秒后才异步渲染底部工具栏，
+ * 直接 0ms 调用 isVisible() 会引发偶发假 DRIFT 或漏勾选 Create music。
+ */
+async function waitForToolsButtonVisible(page: Page, timeoutMs = TOOLS_BUTTON_WAIT_MS): Promise<boolean> {
+  const toolsButton = page.locator(TOOLS_BUTTON_SELECTOR).first();
+  if (typeof toolsButton.waitFor === "function") {
+    await toolsButton.waitFor({ state: "visible", timeout: timeoutMs }).catch(() => {});
+  }
+  return toolsButton.isVisible().catch(() => false);
+}
+
 /**
  * 打开“Upload & tools”菜单并勾选“Create music”模式。
  */
 async function selectCreateMusicTool(page: Page, settleMs: number): Promise<boolean> {
-  const toolsButton = page.locator(TOOLS_BUTTON_SELECTOR).first();
-  const toolsVisible = await toolsButton.isVisible().catch(() => false);
+  const toolsVisible = await waitForToolsButtonVisible(page);
   if (!toolsVisible) {
     return false;
   }
 
+  const toolsButton = page.locator(TOOLS_BUTTON_SELECTOR).first();
   await toolsButton.click();
-  await sleep(settleMs);
 
   const menuItems = page.locator(CREATE_MUSIC_MENU_SELECTOR);
+  if (typeof menuItems.first === "function" && typeof menuItems.first().waitFor === "function") {
+    await menuItems.first().waitFor({ state: "visible", timeout: TOOLS_MENU_WAIT_MS }).catch(() => {});
+  }
+  await sleep(settleMs);
+
   const itemCount = await menuItems.count().catch(() => 0);
   for (let i = 0; i < itemCount; i += 1) {
     const item = menuItems.nth(i);
@@ -482,7 +501,7 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     });
 
     const toolsButton = page.locator(TOOLS_BUTTON_SELECTOR).first();
-    const toolsVisible = await toolsButton.isVisible().catch(() => false);
+    const toolsVisible = await waitForToolsButtonVisible(page);
     checks.push({
       name: "dom.toolsButton",
       ok: toolsVisible,
@@ -493,9 +512,13 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     if (toolsVisible) {
       const settleMs = Math.min(this.pollIntervalMs, 600);
       await toolsButton.click();
-      await sleep(settleMs);
 
       const menuItems = page.locator(CREATE_MUSIC_MENU_SELECTOR);
+      if (typeof menuItems.first === "function" && typeof menuItems.first().waitFor === "function") {
+        await menuItems.first().waitFor({ state: "visible", timeout: TOOLS_MENU_WAIT_MS }).catch(() => {});
+      }
+      await sleep(settleMs);
+
       const itemCount = await menuItems.count().catch(() => 0);
       for (let i = 0; i < itemCount; i += 1) {
         const labelText = (await menuItems.nth(i).textContent().catch(() => "")) ?? "";
@@ -596,7 +619,16 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     const settleMs = Math.min(this.pollIntervalMs, 600);
 
     try {
-      await selectCreateMusicTool(page, settleMs);
+      const musicToolSelected = await selectCreateMusicTool(page, settleMs);
+      if (!musicToolSelected) {
+        throw new FlowMusicError({
+          code: "SITE_DRIFT",
+          message: 'Failed to enable "Create music" in Gemini "Upload & tools" menu before submitting prompt.',
+          charged: "no",
+          next_action:
+            "Run `flowmusic doctor --deep --provider gemini-music` to verify Gemini UI anchors, then retry."
+        });
+      }
 
       const prepared = buildGeminiMusicPrompt(request);
       await textbox.click();
