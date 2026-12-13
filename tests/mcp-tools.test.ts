@@ -10,6 +10,8 @@ describe("MCP tool registration & --no-spend filtering", () => {
     const { registeredTools } = createFlowMusicMcpServer(config);
 
     expect(registeredTools).toContain("flowmusic_generate");
+    expect(registeredTools).toContain("flowmusic_submit");
+    expect(registeredTools).toContain("flowmusic_job_status");
     expect(registeredTools).toContain("flowmusic_doctor");
     expect(registeredTools).toContain("flowmusic_list_providers");
     expect(registeredTools).toContain("flowmusic_queue_status");
@@ -31,11 +33,25 @@ describe("MCP tool registration & --no-spend filtering", () => {
     expect(registeredTools).toContain("flowmusic_doctor");
     expect(registeredTools).toContain("flowmusic_list_providers");
     expect(registeredTools).toContain("flowmusic_queue_status");
+    expect(registeredTools).toContain("flowmusic_job_status");
     expect(registeredTools).toContain("flowmusic_credits");
     expect(registeredTools).toContain("flowmusic_list_tracks");
     expect(registeredTools).toContain("flowmusic_recover");
     expect(registeredTools).toContain("flowmusic_download");
+    expect(registeredTools).not.toContain("flowmusic_generate");
+    expect(registeredTools).not.toContain("flowmusic_submit");
     expect(selectToolsForMode(true).every((t) => !t.spendsCredits)).toBe(true);
+  });
+
+  it("annotates read-only vs credit-spending tools for MCP client safety prompts", () => {
+    for (const tool of ALL_TOOL_METADATA) {
+      if (tool.spendsCredits) {
+        expect(tool.annotations.destructiveHint).toBe(true);
+        expect(tool.annotations.readOnlyHint).toBe(false);
+      } else {
+        expect(tool.annotations.destructiveHint).toBe(false);
+      }
+    }
   });
 
   it("calibrates default estimatedCredits by provider (5 for flowmusic, 0 for gemini-music)", () => {

@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { ProviderRegistry } from "../adapters/base.js";
 import { detectLocalBrowser } from "../browser/chrome.js";
 import type { BrowserSessionPool } from "../browser/session-pool.js";
@@ -16,11 +17,13 @@ import {
   validateAudioOutputPath
 } from "../core/media.js";
 import type { SerialTaskQueue } from "../core/queue.js";
+import type { AsyncJobStore } from "./jobs.js";
 import {
   CreditsInputShape,
   DoctorInputShape,
   DownloadTrackInputShape,
   GenerateMusicInputShape,
+  JobStatusInputShape,
   ListProvidersInputShape,
   ListTracksInputShape,
   QueueStatusInputShape,
@@ -31,50 +34,104 @@ export interface ToolMetadata {
   name: string;
   description: string;
   spendsCredits: boolean;
+  annotations: ToolAnnotations;
 }
+
+const LOCAL_READONLY_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false
+};
+
+const REMOTE_READONLY_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true
+};
+
+const LOCAL_WRITE_ZERO_COST_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true
+};
+
+/** 消耗积分或触发外部生成的工具标记 destructiveHint: true，便于 MCP 客户端弹出二次确认 */
+const BILLED_GENERATION_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true
+};
 
 export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
   {
     name: "flowmusic_doctor",
     description: "Check Node.js version, local Chrome/Edge availability, proxy settings, and profile directory.",
-    spendsCredits: false
+    spendsCredits: false,
+    annotations: LOCAL_READONLY_ANNOTATIONS
   },
   {
     name: "flowmusic_list_providers",
     description: "List supported music providers (flowmusic, gemini-music) and whether their live protocol is ready.",
-    spendsCredits: false
+    spendsCredits: false,
+    annotations: LOCAL_READONLY_ANNOTATIONS
   },
   {
     name: "flowmusic_queue_status",
     description: "Inspect the single-worker serial task queue status and recent history.",
-    spendsCredits: false
+    spendsCredits: false,
+    annotations: LOCAL_READONLY_ANNOTATIONS
+  },
+  {
+    name: "flowmusic_job_status",
+    description: "Inspect the status, progress, result, or error of an async job created by flowmusic_submit (or list recent async jobs).",
+    spendsCredits: false,
+    annotations: LOCAL_READONLY_ANNOTATIONS
   },
   {
     name: "flowmusic_credits",
     description: "Check remaining credits for a music provider without spending any credits.",
-    spendsCredits: false
+    spendsCredits: false,
+    annotations: REMOTE_READONLY_ANNOTATIONS
   },
   {
     name: "flowmusic_list_tracks",
     description: "List recent generated tracks (trackId, title, duration, soundPrompt) without spending credits.",
-    spendsCredits: false
+    spendsCredits: false,
+    annotations: REMOTE_READONLY_ANNOTATIONS
   },
   {
     name: "flowmusic_recover",
     description: "Match unfinished local ledger jobs against remote history and optionally download recovered tracks (zero credit cost).",
-    spendsCredits: false
+    spendsCredits: false,
+    annotations: LOCAL_WRITE_ZERO_COST_ANNOTATIONS
   },
   {
     name: "flowmusic_download",
     description: "Download an existing generated track to a local path without triggering a new billed generation.",
-    spendsCredits: false
+    spendsCredits: false,
+    annotations: LOCAL_WRITE_ZERO_COST_ANNOTATIONS
   },
   {
     name: "flowmusic_generate",
-    description: "Generate music via Flow Music or Gemini Music (subject to BudgetGuard, local ledger, and single-worker non-retrying queue).",
-    spendsCredits: true
+    description: "Generate music via Flow Music or Gemini Music synchronously (subject to BudgetGuard, local ledger, and single-worker non-retrying queue).",
+    spendsCredits: true,
+    annotations: BILLED_GENERATION_ANNOTATIONS
+  },
+  {
+    name: "flowmusic_submit",
+    description: "Submit a music generation job asynchronously and return a jobId immediately (poll with flowmusic_job_status to avoid client timeouts).",
+    spendsCredits: true,
+    annotations: BILLED_GENERATION_ANNOTATIONS
   }
 ];
+
+const METADATA_BY_NAME = new Map<string, ToolMetadata>(
+  ALL_TOOL_METADATA.map((item) => [item.name, item])
+);
 
 export interface McpToolDependencies {
   config: RuntimeConfig;
@@ -82,6 +139,7 @@ export interface McpToolDependencies {
   queue: SerialTaskQueue;
   registry: ProviderRegistry;
   sessionPool: BrowserSessionPool;
+  jobStore: AsyncJobStore;
 }
 
 export function selectToolsForMode(noSpend: boolean): ToolMetadata[] {
@@ -95,22 +153,53 @@ function formatJsonResult(payload: unknown, isError = false) {
   };
 }
 
-function formatToolError(err: unknown, fallbackCharged: "no" | "maybe" = "no") {
-  let structured;
+function toStructuredToolError(err: unknown, fallbackCharged: "no" | "maybe" = "no") {
   if (isFlowMusicError(err)) {
-    structured = err.toStructuredError();
-  } else {
-    structured = toFlowMusicError(err, {
-      code: "TASK_FAILED",
-      charged: fallbackCharged,
-      next_action: "Inspect the error message and run `flowmusic doctor` to verify environment health."
-    }).toStructuredError();
+    return err.toStructuredError();
   }
+  return toFlowMusicError(err, {
+    code: "TASK_FAILED",
+    charged: fallbackCharged,
+    next_action: "Inspect the error message and run `flowmusic doctor` to verify environment health."
+  }).toStructuredError();
+}
+
+function formatToolError(err: unknown, fallbackCharged: "no" | "maybe" = "no") {
+  const structured = toStructuredToolError(err, fallbackCharged);
   return formatJsonResult({ ok: false, error: structured }, true);
 }
 
 /**
- * 向 MCP Server 注册工具。
+ * 若客户端在本次调用中携带了 progressToken，向客户端推送进度通知；发送失败时静默忽略以免中断主流程。
+ */
+async function trySendProgress(
+  extra: {
+    _meta?: { progressToken?: string | number };
+    sendNotification?: (notification: {
+      method: "notifications/progress";
+      params: { progressToken: string | number; progress: number; total?: number; message?: string };
+    }) => Promise<void>;
+  } | undefined,
+  progress: number,
+  total: number,
+  message: string
+): Promise<void> {
+  const progressToken = extra?._meta?.progressToken;
+  if (progressToken === undefined || !extra?.sendNotification) {
+    return;
+  }
+  try {
+    await extra.sendNotification({
+      method: "notifications/progress",
+      params: { progressToken, progress, total, message }
+    });
+  } catch {
+    // 进度通知为尽力而为，不应影响实际生成或下载结果
+  }
+}
+
+/**
+ * 向 MCP Server 注册工具（统一使用 registerTool 并附带标准 ToolAnnotations）。
  * 当 config.noSpend === true（即开启 --no-spend）时，严格跳过所有 spendsCredits === true 的工具。
  */
 export function registerFlowMusicTools(server: McpServer, deps: McpToolDependencies): string[] {
@@ -118,10 +207,14 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
   const registered: string[] = [];
 
   if (enabledNames.has("flowmusic_doctor")) {
-    server.tool(
-      "flowmusic_doctor",
-      "Check Node.js version, local Chrome/Edge availability, proxy settings, and profile directory.",
-      DoctorInputShape,
+    const meta = METADATA_BY_NAME.get("flowmusic_doctor")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: DoctorInputShape,
+        annotations: meta.annotations
+      },
       async () => {
         const browser = detectLocalBrowser(deps.config.chromePath);
         let safeProxy = null;
@@ -148,14 +241,18 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         });
       }
     );
-    registered.push("flowmusic_doctor");
+    registered.push(meta.name);
   }
 
   if (enabledNames.has("flowmusic_list_providers")) {
-    server.tool(
-      "flowmusic_list_providers",
-      "List supported music providers (flowmusic, gemini-music) and whether their live protocol is ready.",
-      ListProvidersInputShape,
+    const meta = METADATA_BY_NAME.get("flowmusic_list_providers")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: ListProvidersInputShape,
+        annotations: meta.annotations
+      },
       async () => {
         return formatJsonResult({
           ok: true,
@@ -163,14 +260,18 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         });
       }
     );
-    registered.push("flowmusic_list_providers");
+    registered.push(meta.name);
   }
 
   if (enabledNames.has("flowmusic_queue_status")) {
-    server.tool(
-      "flowmusic_queue_status",
-      "Inspect the single-worker serial task queue status and recent history.",
-      QueueStatusInputShape,
+    const meta = METADATA_BY_NAME.get("flowmusic_queue_status")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: QueueStatusInputShape,
+        annotations: meta.annotations
+      },
       async () => {
         return formatJsonResult({
           ok: true,
@@ -178,14 +279,54 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         });
       }
     );
-    registered.push("flowmusic_queue_status");
+    registered.push(meta.name);
+  }
+
+  if (enabledNames.has("flowmusic_job_status")) {
+    const meta = METADATA_BY_NAME.get("flowmusic_job_status")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: JobStatusInputShape,
+        annotations: meta.annotations
+      },
+      async (args) => {
+        if (args.jobId) {
+          const job = deps.jobStore.getJob(args.jobId, deps.config.jobsLedgerPath);
+          if (!job) {
+            return formatJsonResult(
+              {
+                ok: false,
+                error: {
+                  code: "TASK_FAILED",
+                  message: `Async job "${args.jobId}" was not found in memory or local ledger.`,
+                  charged: "no",
+                  next_action: "Call flowmusic_job_status without jobId to list recent jobs, or run flowmusic_recover."
+                }
+              },
+              true
+            );
+          }
+          return formatJsonResult({ ok: true, job });
+        }
+
+        const jobs = deps.jobStore.listJobs(args.limit);
+        return formatJsonResult({ ok: true, count: jobs.length, jobs });
+      }
+    );
+    registered.push(meta.name);
   }
 
   if (enabledNames.has("flowmusic_credits")) {
-    server.tool(
-      "flowmusic_credits",
-      "Check remaining credits for a music provider without spending any credits.",
-      CreditsInputShape,
+    const meta = METADATA_BY_NAME.get("flowmusic_credits")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: CreditsInputShape,
+        annotations: meta.annotations
+      },
       async (args) => {
         try {
           const adapter = deps.registry.get(args.provider);
@@ -208,14 +349,18 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         }
       }
     );
-    registered.push("flowmusic_credits");
+    registered.push(meta.name);
   }
 
   if (enabledNames.has("flowmusic_list_tracks")) {
-    server.tool(
-      "flowmusic_list_tracks",
-      "List recent generated tracks (trackId, title, duration, soundPrompt) without spending credits.",
-      ListTracksInputShape,
+    const meta = METADATA_BY_NAME.get("flowmusic_list_tracks")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: ListTracksInputShape,
+        annotations: meta.annotations
+      },
       async (args) => {
         try {
           const adapter = deps.registry.get(args.provider);
@@ -241,14 +386,18 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         }
       }
     );
-    registered.push("flowmusic_list_tracks");
+    registered.push(meta.name);
   }
 
   if (enabledNames.has("flowmusic_recover")) {
-    server.tool(
-      "flowmusic_recover",
-      "Match unfinished local ledger jobs against remote history and optionally download recovered tracks (zero credit cost).",
-      RecoverInputShape,
+    const meta = METADATA_BY_NAME.get("flowmusic_recover")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: RecoverInputShape,
+        annotations: meta.annotations
+      },
       async (args) => {
         try {
           const adapter = deps.registry.get(args.provider);
@@ -280,14 +429,18 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         }
       }
     );
-    registered.push("flowmusic_recover");
+    registered.push(meta.name);
   }
 
   if (enabledNames.has("flowmusic_download")) {
-    server.tool(
-      "flowmusic_download",
-      "Download an existing generated track to a local path without triggering a new billed generation.",
-      DownloadTrackInputShape,
+    const meta = METADATA_BY_NAME.get("flowmusic_download")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: DownloadTrackInputShape,
+        annotations: meta.annotations
+      },
       async (args) => {
         try {
           validateAudioOutputPath(args.outputPath, deps.config.allowedOutputDir);
@@ -319,16 +472,20 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         }
       }
     );
-    registered.push("flowmusic_download");
+    registered.push(meta.name);
   }
 
-  // 安全边界：--no-spend 开启时绝不注册 flowmusic_generate
+  // 安全边界：--no-spend 开启时绝不注册 flowmusic_generate 与 flowmusic_submit
   if (enabledNames.has("flowmusic_generate")) {
-    server.tool(
-      "flowmusic_generate",
-      "Generate music via Flow Music or Gemini Music (subject to BudgetGuard, local ledger, and single-worker non-retrying queue).",
-      GenerateMusicInputShape,
-      async (args) => {
+    const meta = METADATA_BY_NAME.get("flowmusic_generate")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: GenerateMusicInputShape,
+        annotations: meta.annotations
+      },
+      async (args, extra) => {
         try {
           const adapter = deps.registry.get(args.provider);
           const estimatedCredits = args.estimatedCredits ?? getDefaultEstimatedCredits(args.provider);
@@ -343,6 +500,14 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             return formatJsonResult({ ok: true, result: preview });
           }
 
+          const totalVariants = args.variants ?? 1;
+          await trySendProgress(
+            extra,
+            0,
+            totalVariants,
+            `Starting ${args.provider} generation (${totalVariants} variant(s))...`
+          );
+
           const result = await runTrackedGenerationBatch({
             ledgerPath: deps.config.jobsLedgerPath,
             allowedOutputDir: deps.config.allowedOutputDir,
@@ -350,12 +515,26 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             request: args,
             estimatedCredits,
             operationLabel: `flowmusic_generate:${args.provider}`,
-            executeVariant: (variantRequest, variantIndex) =>
-              deps.queue.enqueue({
+            executeVariant: async (variantRequest, variantIndex) => {
+              await trySendProgress(
+                extra,
+                variantIndex - 1,
+                totalVariants,
+                `Generating variant ${variantIndex}/${totalVariants} via ${args.provider}...`
+              );
+              const variantResult = await deps.queue.enqueue({
                 label: `generate:${args.provider}:v${variantIndex}`,
                 billed: true,
                 run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
-              })
+              });
+              await trySendProgress(
+                extra,
+                variantIndex,
+                totalVariants,
+                `Completed variant ${variantIndex}/${totalVariants}.`
+              );
+              return variantResult;
+            }
           });
           return formatJsonResult({ ok: true, result });
         } catch (err) {
@@ -363,7 +542,84 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         }
       }
     );
-    registered.push("flowmusic_generate");
+    registered.push(meta.name);
+  }
+
+  if (enabledNames.has("flowmusic_submit")) {
+    const meta = METADATA_BY_NAME.get("flowmusic_submit")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: GenerateMusicInputShape,
+        annotations: meta.annotations
+      },
+      async (args) => {
+        try {
+          const adapter = deps.registry.get(args.provider);
+          const estimatedCredits = args.estimatedCredits ?? getDefaultEstimatedCredits(args.provider);
+
+          // 同步完成所有前置校验（参数、沙箱、预算、ffmpeg），超限或非法时零扣费立即拦截
+          const preview = buildGenerateDryRunReport({
+            allowedOutputDir: deps.config.allowedOutputDir,
+            budget: deps.budget,
+            request: args,
+            estimatedCredits,
+            operationLabel: `flowmusic_submit:${args.provider}`
+          });
+
+          if (args.dryRun) {
+            return formatJsonResult({ ok: true, result: preview });
+          }
+
+          const job = deps.jobStore.createJob({
+            provider: args.provider,
+            variants: preview.variants,
+            totalEstimatedCredits: preview.totalEstimatedCredits
+          });
+
+          // 后台串行执行，不阻塞当前 MCP 工具调用，彻底规避客户端长耗时超时
+          void runTrackedGenerationBatch({
+            ledgerPath: deps.config.jobsLedgerPath,
+            allowedOutputDir: deps.config.allowedOutputDir,
+            budget: deps.budget,
+            request: args,
+            estimatedCredits,
+            operationLabel: `flowmusic_submit:${args.provider}`,
+            executeVariant: async (variantRequest, variantIndex) => {
+              deps.jobStore.markRunning(job.jobId, variantIndex - 1);
+              const variantResult = await deps.queue.enqueue({
+                label: `submit:${args.provider}:${job.jobId.slice(0, 8)}:v${variantIndex}`,
+                billed: true,
+                run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
+              });
+              deps.jobStore.markRunning(job.jobId, variantIndex);
+              return variantResult;
+            }
+          }).then(
+            (result) => {
+              deps.jobStore.markSucceeded(job.jobId, result);
+            },
+            (err) => {
+              deps.jobStore.markFailed(job.jobId, toStructuredToolError(err, "maybe"));
+            }
+          );
+
+          return formatJsonResult({
+            ok: true,
+            jobId: job.jobId,
+            status: job.status,
+            provider: job.provider,
+            variants: job.variants,
+            totalEstimatedCredits: job.totalEstimatedCredits,
+            next_action: `Poll flowmusic_job_status with {"jobId":"${job.jobId}"} until status is "succeeded" or "failed".`
+          });
+        } catch (err) {
+          return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push(meta.name);
   }
 
   return registered;

@@ -7,6 +7,7 @@ import { createBrowserSessionPool, type BrowserSessionPool } from "../browser/se
 import { PACKAGE_VERSION, type RuntimeConfig } from "../config/env.js";
 import { BudgetGuard } from "../core/budget.js";
 import { SerialTaskQueue } from "../core/queue.js";
+import { createAsyncJobStore, type AsyncJobStore } from "./jobs.js";
 import { registerFlowMusicTools } from "./tools.js";
 
 export interface FlowMusicServerBundle {
@@ -16,6 +17,7 @@ export interface FlowMusicServerBundle {
   queue: SerialTaskQueue;
   registry: ProviderRegistry;
   sessionPool: BrowserSessionPool;
+  jobStore: AsyncJobStore;
   close: () => Promise<void>;
 }
 
@@ -38,6 +40,7 @@ export function createFlowMusicMcpServer(config: RuntimeConfig): FlowMusicServer
   });
   const queue = new SerialTaskQueue();
   const registry = createDefaultRegistry();
+  const jobStore = createAsyncJobStore();
   const sessionPool = createBrowserSessionPool({
     idleTtlMs: config.browserIdleTtlMs,
     launchOptions: {
@@ -54,7 +57,8 @@ export function createFlowMusicMcpServer(config: RuntimeConfig): FlowMusicServer
     budget,
     queue,
     registry,
-    sessionPool
+    sessionPool,
+    jobStore
   });
 
   const close = async () => {
@@ -62,7 +66,7 @@ export function createFlowMusicMcpServer(config: RuntimeConfig): FlowMusicServer
     await server.close().catch(() => {});
   };
 
-  return { server, registeredTools, budget, queue, registry, sessionPool, close };
+  return { server, registeredTools, budget, queue, registry, sessionPool, jobStore, close };
 }
 
 export async function startStdioMcpServer(config: RuntimeConfig): Promise<void> {
