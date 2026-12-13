@@ -17,6 +17,18 @@
 
 ## 快速开始
 
+### 从 GitHub Release 直接安装 / 运行
+
+```bash
+# 免克隆直接运行指定版本的离线包
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.1.0/flowmusic-mcp-0.1.0.tgz doctor
+
+# 或全局安装
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.1.0/flowmusic-mcp-0.1.0.tgz
+```
+
+### 从源码本地构建
+
 ```bash
 npm install
 npm run build
