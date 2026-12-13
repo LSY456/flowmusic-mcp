@@ -29,8 +29,14 @@ Use this skill whenever an agent generates background music via `flowmusic-mcp` 
 4. **Poll until terminal state**:
    - Poll `flowmusic_job_status` with `{ "jobId": "<jobId>" }` every 10–15 seconds until `status` is `"succeeded"` or `"failed"`.
    - If the MCP server restarted mid-run, `flowmusic_job_status` automatically falls back to the local `~/.flowmusic-mcp/jobs.jsonl` ledger using the same `jobId`.
-5. **Handoff to `gflow-cli`**:
-   - Pass `result.gflowAudio.audioPath` (or `result.tracks[i].localPath` for multi-variant picks) directly into `gflow_video_assemble` or your video composition pipeline.
+5. **Handoff to `gflow-cli` (`gflow_video_assemble`)**:
+   - Call `gflow_video_assemble` with:
+     - `clips`: array of local video file paths or catalog video IDs;
+     - `music`: `result.gflowAudio.audioPath` (or `result.tracks[i].localPath` for multi-variant picks);
+     - `music_volume`: `0.3`–`0.35` (default `0.3`), `duck: true` when combining with `voiceover`;
+     - `out_file`: **relative filename** inside `gflow-cli`'s configured output directory (do not pass an absolute path outside it).
+   - If `gflow_video_assemble` reports PyAV is missing (`pip install gflow-cli[chain]`), fall back locally with zero-cost `ffmpeg`:
+     `ffmpeg -y -i <clip.mp4> -i <gflowAudio.audioPath> -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -shortest <out.mp4>`
 
 ## Failure & Drift Handling
 
