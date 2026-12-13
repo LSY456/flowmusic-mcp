@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- MCP async two-step tools `flowmusic_submit` + `flowmusic_job_status` (with local ledger fallback) to avoid client timeouts on long-running music generations; `flowmusic_submit` is omitted under `--no-spend`.
+- MCP standard `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) across all 10 tools (migrated from deprecated `server.tool` to `server.registerTool`) plus optional `notifications/progress` updates on `flowmusic_generate`.
 - `generate --fit-duration` / `download --fit-duration <seconds>` (and MCP `fitDuration` / `fitDurationSeconds`): trim and fade out downloaded audio to exact target duration using local `ffmpeg` (atomic replace, preserves original file on error, zero new npm dependencies).
 - `generate --dry-run` (and MCP `dryRun: true`): validate arguments, output sandbox, `FLOW_MUSIC_MAX_CREDITS` budget, and local `ffmpeg` without launching a browser or spending credits.
 - `generate --variants <n>` (and MCP `variants`, `1..5`): sequential multi-variant generation with up-front total budget checks, `-v1`/`-v2` non-colliding filenames, and partial-success preservation in error details.

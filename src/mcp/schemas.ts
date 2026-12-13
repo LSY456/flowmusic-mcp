@@ -9,6 +9,21 @@ export const DoctorInputShape = {};
 export const ListProvidersInputShape = {};
 export const QueueStatusInputShape = {};
 
+export const JobStatusInputShape = {
+  jobId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Job ID returned by flowmusic_submit (omit to list recent async jobs)"),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(50)
+    .default(20)
+    .describe("Maximum number of recent async jobs to return when jobId is omitted")
+};
+
 export const CreditsInputShape = {
   provider: ProviderIdSchema.default("flowmusic").describe("Target music provider")
 };
