@@ -1,6 +1,6 @@
 name: Release
 
-# 推送形如 v0.1.0 的 tag 时触发：先校验，再发布到 npm，最后创建 GitHub Release。
+# 推送形如 v0.1.0 的 tag 时触发：校验版本并打包 .tgz，若配置了 NPM_TOKEN 则同步发布到 npm，最后创建附带离线包的 GitHub Release。
 on:
   push:
     tags: ["v*"]
@@ -42,13 +42,26 @@ jobs:
       - name: Verify npm package tarball whitelist
         run: npm run pack:check
 
-      # --provenance 让 npm 页面展示构建来源证明。
-      - name: Publish to npm
-        run: npm publish --provenance --access public
+      # 打包离线 .tgz 并生成 SHA256 校验和，供 GitHub Release 直接下载安装。
+      - name: Pack release tarball
+        id: pack
+        run: |
+          TARBALL_NAME=$(npm pack --silent | tail -n 1)
+          sha256sum "${TARBALL_NAME}" > SHA256SUMS.txt
+          echo "tarball=${TARBALL_NAME}" >> "${GITHUB_OUTPUT}"
+
+      # 仅在仓库配置了 NPM_TOKEN 时发布到 npm；未配置时自动跳过，不阻塞 GitHub Release。
+      - name: Publish to npm (optional)
+        run: |
+          if [ -n "${NODE_AUTH_TOKEN}" ]; then
+            npm publish --provenance --access public
+          else
+            echo "NPM_TOKEN not configured; skipping npm publish."
+          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Create GitHub Release
-        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
+        run: gh release create "${GITHUB_REF_NAME}" "${{ steps.pack.outputs.tarball }}" SHA256SUMS.txt --title "${GITHUB_REF_NAME}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
