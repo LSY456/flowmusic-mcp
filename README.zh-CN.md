@@ -1,0 +1,275 @@
+# flowmusic-mcp
+
+[English](./README.md) | **简体中文**
+
+[![CI](https://github.com/LSY456/flowmusic-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/LSY456/flowmusic-mcp/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/LSY456/flowmusic-mcp)](https://github.com/LSY456/flowmusic-mcp/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](https://nodejs.org/)
+
+> **非官方声明（Unofficial Notice）**：`flowmusic-mcp` 是独立开源社区项目，与 Google、Google DeepMind、Flow Music 或 Gemini 无任何官方关联、背书或合作关系。请严格遵守目标服务的使用条款，并妥善保管个人登录态。
+
+开源 TypeScript **CLI 与 MCP Server**，通过本机已安装的 Chrome / Edge（`playwright-core` CDP 协议）接入 **Google Flow Music** (`https://www.flowmusic.app`) 与 **Gemini Music** (`https://gemini.google.com/music`) 的 Lyria 3.5 网页音乐生成与本地 MP3/WAV 下载能力，面向与 `gflow-cli` 及 AI Agent 协同的视频配乐场景设计。
+
+---
+
+## 核心特性
+
+- **零本地 C++ 编译依赖**：纯 Node.js 22+ ESM + TypeScript，跨 Windows / macOS / Linux 开箱即用。
+- **复用本机 Chrome / Edge**：使用独立持久化 `--user-data-dir`（`~/.flowmusic-mcp/chrome-profile`）并支持 MCP 空闲会话池复用（`FLOW_MUSIC_BROWSER_IDLE_MS`），不自动下载 150MB Chromium。
+- **统一代理与凭据脱敏**：按 `FLOW_MUSIC_PROXY` → `GFLOW_CLI_BROWSER_PROXY` → `HTTPS_PROXY` 优先级走代理，日志、`doctor` 与 MCP 输出自动脱敏代理账号密码。
+- **积分与并发安全内核**：
+  - 单 Worker 串行队列（`SerialTaskQueue`），对 `billed: true` 任务**严格禁止自动重试**。
+  - 结构化 `FlowMusicError`，包含 `code`、`charged: "yes" | "no" | "maybe"`、`next_action`。
+  - 支持 `--no-spend`（物理不注册任何消耗积分的 MCP 工具）、`FLOW_MUSIC_MAX_CREDITS` 单次总预算拦截与 `--dry-run` 零扣费预检。
+  - 本地 JSONL 任务账本（`~/.flowmusic-mcp/jobs.jsonl`，支持原子瘦身）与零积分 `recover` 找回，防止中途超时后重复扣费。
+- **视频配乐后处理（零新增 npm 依赖）**：
+  - 内置 `--bgm-preset`（`vlog` / `cinematic` / `upbeat` / `ambient`）与 `--variants <1..5>` 串行多变体防覆盖落盘。
+  - 基于本机 `ffmpeg` / `ffprobe` 实现 `--fit-duration`（精准裁剪 + 平滑末尾淡出）、`--target-lufs`（人声配乐响度规范化，如 `-20 LUFS`，单次转码锁定 `48 kHz`）以及自动时长回填。
+- **抗漂移探测与 MCP 生态体验**：
+  - `flowmusic doctor --deep`：零积分只读金丝雀探测（`PASS` / `DRIFT` / `AUTH_REQUIRED` / `NETWORK_ERROR`）。
+  - 10 个带标准 `ToolAnnotations`（`readOnlyHint` / `destructiveHint`）的 MCP 工具，支持异步两步 `flowmusic_submit` + `flowmusic_job_status`（进程重启后可按 `jobId` 回查本地账本）与 `notifications/progress` 进度通知。
+  - 随发布包内置 Agent Skill（[`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)）。
+
+---
+
+## 架构与安全链路
+
+```mermaid
+flowchart LR
+  A["CLI / MCP Client"] --> B["BudgetGuard + dry-run + 路径沙箱"]
+  B --> C["SerialTaskQueue (单 Worker / 禁自动重试)"]
+  C --> D["jobs.jsonl 本地账本"]
+  C --> E["BrowserSessionPool (本机 Chrome/Edge + 统一代理)"]
+  E --> F1["Flow Music (5 积分 / MP3 & WAV)"]
+  E --> F2["Gemini Music (0 积分 / MP3)"]
+  F1 --> G["异步 ffmpeg 裁剪淡出与响度规范 + ffprobe"]
+  F2 --> G
+  G --> H["gflowAudio -> gflow_video_assemble"]
+```
+
+---
+
+## 快速开始
+
+### 从 GitHub Release 直接安装 / 运行（无需克隆仓库）
+
+```bash
+# 免克隆直接运行
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz doctor
+
+# 或全局安装
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz
+```
+
+### 从源码本地构建
+
+```bash
+git clone https://github.com/LSY456/flowmusic-mcp.git
+cd flowmusic-mcp
+npm ci
+npm run build
+```
+
+---
+
+## CLI 使用指南
+
+### 1. 环境诊断与零积分金丝雀探测
+
+```bash
+# 检查 Node.js、本机浏览器、代理与预算配置
+flowmusic doctor
+
+# 零积分只读金丝雀：核对 Flow Music / Gemini 的线上接口与页面锚点（不提交生成）
+flowmusic doctor --deep
+flowmusic doctor --deep --provider gemini-music --json
+```
+
+### 2. 登录持久化浏览器 Profile
+
+```powershell
+# Windows PowerShell 示例（macOS/Linux 请使用 export）
+$env:FLOW_MUSIC_PROXY = "http://127.0.0.1:7897"
+flowmusic auth login --provider flowmusic
+flowmusic auth login --provider gemini-music
+```
+
+### 3. 查积分、查历史、生成配乐与账本找回
+
+```powershell
+# 查看 Flow Music 剩余积分与历史音轨（零积分消耗）
+flowmusic credits --provider flowmusic
+flowmusic history --provider flowmusic --limit 10
+
+# 1) 零扣费预检：校验参数、预设展开、总预算、沙箱路径与本机 ffmpeg
+flowmusic generate `
+  --provider gemini-music `
+  --title "Product Launch 30s" `
+  --bgm-preset cinematic `
+  --prompt "modern ambient synth pulse" `
+  --duration 30 `
+  --fit-duration `
+  --target-lufs=-20 `
+  --variants 2 `
+  --out ./bgm-output/launch.mp3 `
+  --dry-run
+
+# 2) 串行生成 2 个变体，自动裁剪淡出至 30s 并压低人声配乐响度至 -20 LUFS（48 kHz）
+flowmusic generate `
+  --provider gemini-music `
+  --title "Product Launch 30s" `
+  --bgm-preset cinematic `
+  --prompt "modern ambient synth pulse" `
+  --duration 30 `
+  --fit-duration `
+  --target-lufs=-20 `
+  --variants 2 `
+  --out ./bgm-output/launch.mp3
+
+# 3) 使用 Flow Music 生成（5 积分/首，支持 --format mp3 或 wav）
+flowmusic generate `
+  --provider flowmusic `
+  --title "Vlog Sunset BGM" `
+  --bgm-preset vlog `
+  --prompt "warm acoustic guitar and soft piano, 92 bpm" `
+  --duration 30 `
+  --fit-duration `
+  --target-lufs=-20 `
+  --out-dir ./bgm-output
+
+# 4) 对已有音轨零积分重新下载并做裁剪/响度处理
+flowmusic download --provider flowmusic --track-id <clip_id> --out ./bgm-15s.mp3 --fit-duration 15 --target-lufs=-20
+
+# 5) 若生成途中超时或中断，先用本地账本找回已生成音轨（零积分消耗，避免重复扣费）
+flowmusic recover --provider flowmusic --download-dir ./bgm-output
+```
+
+---
+
+## 与 `gflow-cli` / `ffmpeg` 视频合成交接
+
+`generate` 与 `download` 输出均包含标准 `gflowAudio` 对象（`audioPath`、`trackId`、`title`、`format`、`mimeType`、`durationSeconds`、`instrumental`、`provider`），可直接传给 `gflow_video_assemble`：
+
+```json
+{
+  "clips": ["C:/path/to/video-clip.mp4"],
+  "music": "<gflowAudio.audioPath>",
+  "music_volume": 0.35,
+  "duck": true,
+  "out_file": "final-with-bgm.mp4"
+}
+```
+
+> **提示**：`gflow_video_assemble` 要求 `out_file` 为 `gflow-cli` 输出目录内的相对路径，且依赖可选扩展 `pip install gflow-cli[chain]`（PyAV）。若未安装 PyAV，可直接用本机 `ffmpeg` 零依赖合成：
+> ```bash
+> ffmpeg -y -i clip.mp4 -i <audioPath> -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -shortest final.mp4
+> ```
+
+---
+
+## MCP 客户端配置示例
+
+### Antigravity / Cursor / Claude Desktop
+
+```json
+{
+  "mcpServers": {
+    "flowmusic": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz",
+        "mcp"
+      ],
+      "env": {
+        "FLOW_MUSIC_PROXY": "http://127.0.0.1:7897",
+        "FLOW_MUSIC_MAX_CREDITS": "10"
+      }
+    }
+  }
+}
+```
+
+只读 / 禁扣费安全模式（在 `args` 末尾追加 `"--no-spend"`，物理移除 `flowmusic_generate` 与 `flowmusic_submit`）：
+
+```json
+{
+  "mcpServers": {
+    "flowmusic-readonly": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz",
+        "mcp",
+        "--no-spend"
+      ],
+      "env": {
+        "FLOW_MUSIC_PROXY": "http://127.0.0.1:7897"
+      }
+    }
+  }
+}
+```
+
+### MCP 工具一览
+
+| 工具名 | 消耗积分 | 核心 Annotations | 用途 |
+| :--- | :---: | :--- | :--- |
+| `flowmusic_doctor` | 否 | `readOnlyHint: true` | 检查 Node.js、浏览器、代理、会话池与预算配置 |
+| `flowmusic_list_providers` | 否 | `readOnlyHint: true` | 列出支持的音乐引擎与协议状态 |
+| `flowmusic_queue_status` | 否 | `readOnlyHint: true` | 查看单 Worker 串行队列状态与近期历史 |
+| `flowmusic_job_status` | 否 | `readOnlyHint: true` | 轮询异步任务进度与结果（重启后自动回查 `jobs.jsonl`） |
+| `flowmusic_credits` | 否 | `readOnlyHint: true` | 只读查询剩余积分 |
+| `flowmusic_list_tracks` | 否 | `readOnlyHint: true` | 列出历史已生成音轨 |
+| `flowmusic_recover` | 否 | `destructiveHint: false` | 对账未完成任务并可选零积分补下载 |
+| `flowmusic_download` | 否 | `destructiveHint: false` | 零积分下载已有音轨（支持裁剪与响度规范化） |
+| `flowmusic_generate` | 是 | `destructiveHint: true` | 同步生成配乐（支持 `dryRun`、`variants`、`fitDuration`、`targetLufs` 与进度通知） |
+| `flowmusic_submit` | 是 | `destructiveHint: true` | 异步提交生成并立即返回 `jobId`，彻底规避客户端超时 |
+
+---
+
+## 内置 Agent Skill（即装即用）
+
+仓库与发布包内置 [`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)，复制到 Antigravity / Cursor / Claude Code 的 Skills 目录后，可自动引导 Agent 遵循：`dryRun` 预检 → `flowmusic_submit` 异步轮询 → 异常先 `flowmusic_recover` 绝不重复扣费 → `gflow_video_assemble` 无缝交接。
+
+---
+
+## 环境变量
+
+| 变量名 | 说明 | 默认值 |
+| :--- | :--- | :--- |
+| `FLOW_MUSIC_PROXY` | 浏览器与网络请求代理（最高优先级） | 无 |
+| `GFLOW_CLI_BROWSER_PROXY` | 代理回退（兼容 `gflow-cli`） | 无 |
+| `HTTPS_PROXY` | 代理回退 | 无 |
+| `FLOW_MUSIC_USER_DATA_DIR` | 持久化 Chrome/Edge Profile 目录 | `~/.flowmusic-mcp/chrome-profile` |
+| `FLOW_MUSIC_LEDGER_PATH` | 本地计费任务 JSONL 账本路径 | `~/.flowmusic-mcp/jobs.jsonl` |
+| `FLOW_MUSIC_BROWSER_IDLE_MS` | MCP 浏览器会话空闲自动回收时间（毫秒，`0` 表示用完即关） | `180000` |
+| `FLOW_MUSIC_CHROME_PATH` | 手动指定本机 Chrome/Edge 可执行文件路径 | 自动探测 |
+| `FLOW_MUSIC_CDP_URL` | 可选：附着到已启动的 Chrome CDP 地址 | 无 |
+| `FLOW_MUSIC_FFMPEG_PATH` | 手动指定本机 `ffmpeg` 路径（供 `--fit-duration` / `--target-lufs` 使用） | 系统 `PATH` 中的 `ffmpeg` |
+| `FLOW_MUSIC_FFPROBE_PATH` | 手动指定本机 `ffprobe` 路径（用于精准回填真实音频时长） | 同目录或系统 `PATH` 中的 `ffprobe` |
+| `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` | 可选：限制本地音频落盘目录的沙箱根路径 | 不限制 |
+| `FLOW_MUSIC_MAX_CREDITS` | 单次命令/调用允许消耗的最大积分数 | `10` |
+| `FLOW_MUSIC_NO_SPEND` | 设为 `1`/`true` 时禁用所有消耗积分工具 | `false` |
+
+---
+
+## 脱敏协议探针
+
+```bash
+flowmusic probe --provider flowmusic
+flowmusic probe --provider gemini-music
+```
+
+探针日志保存在 `./.probe-logs/`（已加入 `.gitignore` 与 `.npmignore`，自动剥离 Cookie、`Authorization` 与敏感查询参数）。
+
+---
+
+## 文档与社区
+
+- 架构与协议规格：[`SPEC.md`](./SPEC.md)
+- 变更日志：[`CHANGELOG.md`](./CHANGELOG.md)
+- 贡献指南与 OIDC 发版说明：[`CONTRIBUTING.md`](./CONTRIBUTING.md)
+- 安全策略：[`SECURITY.md`](./SECURITY.md)
+- 开源协议：[MIT](./LICENSE)
