@@ -5,10 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 - `ffprobe` duration probing (`probeAudioDurationSeconds`) to backfill accurate `durationSeconds` on generated/downloaded/post-processed audio (zero new dependencies).
-- Voiceover-friendly loudness normalization (`--target-lufs <lufs>` / MCP `targetLufs`, `-40..-5` LUFS) merged into a single `ffmpeg` filter chain with `--fit-duration` to avoid double re-encoding.
-- Built-in Agent Skill (`skills/flowmusic-bgm/SKILL.md`, shipped in npm tarball) encoding the billing-safe `dry-run` -> `flowmusic_submit` -> `flowmusic_job_status` -> `gflow_video_assemble` workflow, plus architecture diagram in `README.md`.
+- Voiceover-friendly loudness normalization (`--target-lufs <lufs>` / MCP `targetLufs`, `-40..-5` LUFS) merged into a single `ffmpeg` filter chain with `--fit-duration` to avoid double re-encoding (pins `-ar 48000` to prevent 192 kHz WAV bloat).
+- Built-in Agent Skill (`skills/flowmusic-bgm/SKILL.md`, shipped in npm tarball) encoding the billing-safe `dry-run` -> `flowmusic_submit` -> `flowmusic_job_status` -> `gflow_video_assemble` (plus `ffmpeg` fallback) workflow, plus architecture diagram in `README.md`.
+- npm OIDC Trusted Publishing support in `.github/workflows/release.yml` (`vars.NPM_TRUSTED_PUBLISHING == "true"`, with `NPM_TOKEN` and GitHub-Release-only fallback) and release guide in `CONTRIBUTING.md`.
 
 ### Changed
 - Flow Music `doctor --deep` download canary now prefers `HEAD` (falling back to `Range` `GET` on HTTP 405 and calling `dispose()`) to avoid downloading the entire MP3 body during health checks.

@@ -21,10 +21,10 @@
 
 ```bash
 # 免克隆直接运行指定版本的离线包
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.2.0/flowmusic-mcp-0.2.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz doctor
 
 # 或全局安装
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.2.0/flowmusic-mcp-0.2.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz
 ```
 
 ### 从源码本地构建
@@ -115,7 +115,19 @@ npx flowmusic generate `
 npx flowmusic download --provider flowmusic --track-id <clip_id> --out ./bgm-15s.mp3 --fit-duration 15 --target-lufs=-20
 ```
 
-`generate` 与 `download` 输出均包含标准 `gflowAudio` 对象（含绝对路径 `audioPath`、`durationSeconds`、`mimeType`、`trackId`），可直接将 `gflowAudio.audioPath` 传给 `gflow-cli` 的视频合成工具（如 `gflow_video_assemble`）。
+`generate` 与 `download` 输出均包含标准 `gflowAudio` 对象（含绝对路径 `audioPath`、`durationSeconds`、`mimeType`、`trackId`），可直接与 `gflow-cli` 的 `gflow_video_assemble` 对接：
+
+```json
+{
+  "clips": ["C:/path/to/video-clip.mp4"],
+  "music": "<gflowAudio.audioPath>",
+  "music_volume": 0.35,
+  "duck": true,
+  "out_file": "final-with-bgm.mp4"
+}
+```
+
+> 提示：`gflow_video_assemble` 要求 `out_file` 为 `gflow-cli` 输出目录内的相对路径，且需要 `pip install gflow-cli[chain]`（PyAV）；若未安装 PyAV，可直接用本机 `ffmpeg -y -i clip.mp4 -i <audioPath> -map 0:v -map 1:a -c:v copy -c:a aac -shortest final.mp4` 零依赖合成。
 
 ### 4. 采集真实协议（脱敏）
 

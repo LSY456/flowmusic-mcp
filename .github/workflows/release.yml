@@ -50,15 +50,23 @@ jobs:
           sha256sum "${TARBALL_NAME}" > SHA256SUMS.txt
           echo "tarball=${TARBALL_NAME}" >> "${GITHUB_OUTPUT}"
 
-      # 仅在仓库配置了 NPM_TOKEN 时发布到 npm；未配置时自动跳过，不阻塞 GitHub Release。
-      - name: Publish to npm (optional)
+      # 支持两种 npm 发布模式：
+      # 1) OIDC Trusted Publishing（推荐，免静态 token）：在 npmjs 绑定仓库后将仓库 Variable NPM_TRUSTED_PUBLISHING 设为 true；
+      # 2) 传统 NPM_TOKEN secret 回退；
+      # 两者均未配置时自动跳过，不阻塞 GitHub Release 离线包发布。
+      - name: Publish to npm (OIDC Trusted Publishing or NPM_TOKEN)
         run: |
-          if [ -n "${NODE_AUTH_TOKEN}" ]; then
+          if [ "${NPM_TRUSTED_PUBLISHING}" = "true" ]; then
+            echo "Publishing via npm OIDC Trusted Publishing..."
+            npm publish --provenance --access public
+          elif [ -n "${NODE_AUTH_TOKEN}" ]; then
+            echo "Publishing via NPM_TOKEN..."
             npm publish --provenance --access public
           else
-            echo "NPM_TOKEN not configured; skipping npm publish."
+            echo "Neither NPM_TRUSTED_PUBLISHING nor NPM_TOKEN is configured; skipping npm publish."
           fi
         env:
+          NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Create GitHub Release
