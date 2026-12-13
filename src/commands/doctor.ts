@@ -2,7 +2,9 @@ import fs from "node:fs";
 import net from "node:net";
 import { detectLocalBrowser } from "../browser/chrome.js";
 import { resolveRuntimeConfig } from "../config/env.js";
+import type { ProviderHealthReport, ProviderId } from "../core/types.js";
 import { createDefaultRegistry } from "../mcp/server.js";
+import { runProviderHealthChecks } from "./health.js";
 
 export interface DoctorReport {
   ok: boolean;
@@ -13,6 +15,8 @@ export interface DoctorReport {
   profile: { userDataDir: string; exists: boolean };
   budget: { maxCredits: number; noSpend: boolean };
   providers: ReturnType<ReturnType<typeof createDefaultRegistry>["listDescriptors"]>;
+  /** 仅在 --deep 且前置环境检查通过时填充 */
+  deep?: ProviderHealthReport[];
 }
 
 function checkTcpReachable(host: string, port: number, timeoutMs = 2000): Promise<boolean> {
@@ -33,8 +37,17 @@ function checkTcpReachable(host: string, port: number, timeoutMs = 2000): Promis
   });
 }
 
-export async function runDoctor(options: { json?: boolean; noSpend?: boolean } = {}): Promise<DoctorReport> {
-  const config = resolveRuntimeConfig({ noSpend: options.noSpend });
+export async function runDoctor(
+  options: {
+    json?: boolean;
+    noSpend?: boolean;
+    deep?: boolean;
+    provider?: ProviderId;
+    headed?: boolean;
+    userDataDir?: string;
+  } = {}
+): Promise<DoctorReport> {
+  const config = resolveRuntimeConfig({ noSpend: options.noSpend, userDataDir: options.userDataDir });
   const major = Number(process.versions.node.split(".")[0] ?? 0);
   const browser = detectLocalBrowser(config.chromePath);
   const registry = createDefaultRegistry();
@@ -91,6 +104,18 @@ export async function runDoctor(options: { json?: boolean; noSpend?: boolean } =
     providers: registry.listDescriptors()
   };
 
+  // 深度检查需要可用的浏览器与可达的代理，前置环境不通过时跳过，避免误报 DRIFT。
+  if (options.deep && report.ok) {
+    let providerIds: ProviderId[] = ["flowmusic", "gemini-music"];
+    if (options.provider) {
+      providerIds = [options.provider];
+    }
+    report.deep = await runProviderHealthChecks({ config, providerIds, headed: options.headed });
+    if (report.deep.some((item) => item.status !== "PASS")) {
+      report.ok = false;
+    }
+  }
+
   if (options.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return report;
@@ -121,6 +146,23 @@ export async function runDoctor(options: { json?: boolean; noSpend?: boolean } =
   ];
   for (const provider of report.providers) {
     lines.push(`    - ${provider.id} (${provider.baseUrl}) [protocolReady=${provider.protocolReady}]`);
+  }
+
+  if (options.deep && !report.deep) {
+    lines.push("  Deep checks: skipped (fix Node.js / browser / proxy issues above first)");
+  }
+  if (report.deep) {
+    lines.push("  Deep checks (zero-credit, read-only):");
+    for (const item of report.deep) {
+      lines.push(`    - ${item.provider}: ${item.status}`);
+      for (const check of item.checks) {
+        let mark = "FAIL";
+        if (check.ok) {
+          mark = "ok";
+        }
+        lines.push(`        [${mark}] ${check.name}: ${check.detail}`);
+      }
+    }
   }
   process.stdout.write(`${lines.join("\n")}\n`);
   return report;

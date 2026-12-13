@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Page, Response } from "playwright-core";
-import { FlowMusicError } from "../core/errors.js";
+import { FlowMusicError, toFlowMusicError } from "../core/errors.js";
 import {
   applyBgmPreset,
   buildGflowAudioHandoff,
@@ -18,7 +18,9 @@ import type {
   GeneratedTrack,
   GenerateMusicRequest,
   GenerateMusicResult,
-  ProviderDescriptor
+  ProviderDescriptor,
+  ProviderHealthCheck,
+  ProviderHealthReport
 } from "../core/types.js";
 import type { MusicProviderAdapter } from "./base.js";
 
@@ -29,6 +31,8 @@ export const GEMINI_APP_BASE_URL = "https://gemini.google.com/app";
 const PROMPT_TEXTBOX_SELECTOR = 'div[role="textbox"][contenteditable="true"]';
 const TOOLS_BUTTON_SELECTOR = 'button[aria-label="Upload & tools"]';
 const CREATE_MUSIC_MENU_SELECTOR = '[role="menuitemcheckbox"]';
+/** “Create music” 菜单项文案（含中文界面），生成流程与金丝雀探测共用 */
+const CREATE_MUSIC_LABEL_RE = /create music|创作音乐|音乐/i;
 const SEND_BUTTON_SELECTOR = 'button[aria-label*="Send" i], button[aria-label*="发送"]';
 const DOWNLOAD_TRACK_BUTTON_SELECTOR =
   'button[aria-label="Download track"], button[aria-label*="Download" i], a[download], button[aria-label*="下载"]';
@@ -363,7 +367,7 @@ async function selectCreateMusicTool(page: Page, settleMs: number): Promise<bool
   for (let i = 0; i < itemCount; i += 1) {
     const item = menuItems.nth(i);
     const labelText = (await item.textContent().catch(() => "")) ?? "";
-    if (!/create music|创作音乐|音乐/i.test(labelText)) {
+    if (!CREATE_MUSIC_LABEL_RE.test(labelText)) {
       continue;
     }
 
@@ -455,6 +459,63 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     };
   }
 
+  /**
+   * 零积分金丝雀：只打开“Upload & tools”菜单确认 Create music 选项存在，不勾选、不提交提示词。
+   * 下载按钮只在已有生成结果的对话中出现，因此不在此检查。
+   */
+  async healthCheck(page: Page): Promise<ProviderHealthReport> {
+    const auth = await this.checkAuth(page);
+    const checks: ProviderHealthCheck[] = [{ name: "auth.session", ok: auth.authenticated, detail: auth.detail }];
+    if (!auth.authenticated) {
+      return { provider: "gemini-music", status: "AUTH_REQUIRED", checks };
+    }
+
+    const textboxVisible = await page
+      .locator(PROMPT_TEXTBOX_SELECTOR)
+      .first()
+      .isVisible()
+      .catch(() => false);
+    checks.push({
+      name: "dom.promptTextbox",
+      ok: textboxVisible,
+      detail: textboxVisible ? "Prompt textbox is visible." : `No visible element for ${PROMPT_TEXTBOX_SELECTOR}.`
+    });
+
+    const toolsButton = page.locator(TOOLS_BUTTON_SELECTOR).first();
+    const toolsVisible = await toolsButton.isVisible().catch(() => false);
+    checks.push({
+      name: "dom.toolsButton",
+      ok: toolsVisible,
+      detail: toolsVisible ? "Upload & tools button is visible." : `No visible element for ${TOOLS_BUTTON_SELECTOR}.`
+    });
+
+    let createMusicFound = false;
+    if (toolsVisible) {
+      const settleMs = Math.min(this.pollIntervalMs, 600);
+      await toolsButton.click();
+      await sleep(settleMs);
+
+      const menuItems = page.locator(CREATE_MUSIC_MENU_SELECTOR);
+      const itemCount = await menuItems.count().catch(() => 0);
+      for (let i = 0; i < itemCount; i += 1) {
+        const labelText = (await menuItems.nth(i).textContent().catch(() => "")) ?? "";
+        if (CREATE_MUSIC_LABEL_RE.test(labelText)) {
+          createMusicFound = true;
+          break;
+        }
+      }
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    checks.push({
+      name: "dom.createMusicMenuItem",
+      ok: createMusicFound,
+      detail: createMusicFound ? "Create music menu item found." : "Create music menu item not found in tools menu."
+    });
+
+    const allOk = checks.every((check) => check.ok);
+    return { provider: "gemini-music", status: allOk ? "PASS" : "DRIFT", checks };
+  }
+
   async generate(page: Page, request: GenerateMusicRequest): Promise<GenerateMusicResult> {
     if (request.outputPath) {
       validateAudioOutputPath(request.outputPath);
@@ -474,10 +535,11 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
     const textboxVisible = await textbox.isVisible().catch(() => false);
     if (!textboxVisible) {
       throw new FlowMusicError({
-        code: "TASK_FAILED",
+        code: "SITE_DRIFT",
         message: "Could not locate Gemini prompt textbox on the page.",
         charged: "no",
-        next_action: "Run `flowmusic auth login --provider gemini-music` to inspect the page interactively."
+        next_action:
+          "Run `flowmusic doctor --deep` to check whether the Gemini page layout changed; if auth is fine, upgrade flowmusic-mcp or open an issue."
       });
     }
 
@@ -659,14 +721,14 @@ export class GeminiMusicAdapter implements MusicProviderAdapter {
       if (err instanceof FlowMusicError) {
         throw err;
       }
-      throw new FlowMusicError({
+      let failureNextAction = "Run `flowmusic doctor` and retry.";
+      if (submitted) {
+        failureNextAction = "Check your Gemini history in browser before retrying manually.";
+      }
+      throw toFlowMusicError(err, {
         code: "TASK_FAILED",
-        message: err instanceof Error ? err.message : String(err),
         charged: submitted ? "maybe" : "no",
-        next_action: submitted
-          ? "Check your Gemini history in browser before retrying manually."
-          : "Run `flowmusic doctor` and retry.",
-        cause: err
+        next_action: failureNextAction
       });
     } finally {
       if (typeof page.off === "function") {

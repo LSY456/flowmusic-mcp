@@ -51,13 +51,33 @@ program
   .command("doctor")
   .description("Check Node.js, local Chrome/Edge, proxy reachability, and profile configuration")
   .option("--json", "Output report as JSON", false)
+  .option("--deep", "Also run zero-credit, read-only canary checks against Flow Music and Gemini Music", false)
+  .option("-p, --provider <provider>", "Limit --deep checks to one provider: flowmusic | gemini-music", parseProvider)
+  .option("--headed", "Show the browser window during --deep checks", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
   .option("--no-spend", "Evaluate config with --no-spend enabled")
-  .action(async (opts: { json: boolean; spend: boolean }) => {
-    const report = await runDoctor({ json: opts.json, noSpend: opts.spend === false });
-    if (!report.ok) {
-      process.exitCode = 1;
+  .action(
+    async (opts: {
+      json: boolean;
+      deep: boolean;
+      provider?: ProviderId;
+      headed: boolean;
+      userDataDir?: string;
+      spend: boolean;
+    }) => {
+      const report = await runDoctor({
+        json: opts.json,
+        noSpend: opts.spend === false,
+        deep: opts.deep,
+        provider: opts.provider,
+        headed: opts.headed,
+        userDataDir: opts.userDataDir
+      });
+      if (!report.ok) {
+        process.exitCode = 1;
+      }
     }
-  });
+  );
 
 const authCmd = program.command("auth").description("Manage persistent browser login state");
 

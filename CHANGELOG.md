@@ -3,6 +3,17 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `flowmusic doctor --deep [--provider <id>]`: zero-credit, read-only canary checks that report `PASS` / `DRIFT` / `AUTH_REQUIRED` / `NETWORK_ERROR` per provider.
+- Optional `healthCheck()` on provider adapters (Flow Music: credits, history and download shapes; Gemini: prompt textbox, tools button, Create music menu item).
+- New structured error codes: `SITE_DRIFT`, `NETWORK_ERROR`, `RATE_LIMITED`, `INSUFFICIENT_CREDITS`.
+
+### Changed
+- HTTP 404/410 on verified Flow Music endpoints is now `SITE_DRIFT`; HTTP 429 is `RATE_LIMITED`; proxy/network failures are `NETWORK_ERROR` (the `charged` value and recovery hints are preserved).
+- Flow Music generation is blocked before submission with `INSUFFICIENT_CREDITS` when the balance is 0.
+
 ## [0.1.0] - 2026-12-12
 
 First public release.

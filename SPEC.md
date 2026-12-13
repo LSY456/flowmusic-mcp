@@ -110,7 +110,8 @@ queued ──▶ running ──▶ succeeded
 
 所有核心错误统一抛出 `FlowMusicError`：
 
-- `code`: 机器可读错误码（如 `BUDGET_NO_SPEND_ENABLED`, `BUDGET_LIMIT_EXCEEDED`, `ADAPTER_NOT_IMPLEMENTED`, `BROWSER_NOT_FOUND`, `AUTH_REQUIRED`, `TASK_FAILED`）
+- `code`: 机器可读错误码（如 `BUDGET_NO_SPEND_ENABLED`, `BUDGET_LIMIT_EXCEEDED`, `ADAPTER_NOT_IMPLEMENTED`, `BROWSER_NOT_FOUND`, `AUTH_REQUIRED`, `SITE_DRIFT`, `NETWORK_ERROR`, `RATE_LIMITED`, `INSUFFICIENT_CREDITS`, `TASK_FAILED`）
+  - `AUTH_REQUIRED`：登录过期；`SITE_DRIFT`：已验证的接口路径 / 页面元素消失（站点改版）；`NETWORK_ERROR`：代理 / 网络不可达；`RATE_LIMITED`：服务端限流；`INSUFFICIENT_CREDITS`：余额为 0，未提交生成。
 - `charged`: `"yes" | "no" | "maybe"`，明确告知调用方是否可能已产生积分消耗
 - `next_action`: 可执行的下一步建议
 
