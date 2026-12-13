@@ -1,6 +1,6 @@
 {
   "name": "flowmusic-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unofficial TypeScript CLI & MCP Server for Google Flow Music and Gemini Music (Lyria 3.5) via local Chrome/Edge CDP.",
   "license": "MIT",
   "repository": {
