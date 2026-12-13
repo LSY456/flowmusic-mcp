@@ -10,8 +10,10 @@ import {
   assertFfmpegAvailable,
   buildVariantOutputPath,
   fitAudioDurationWithFfmpeg,
+  probeAudioDurationSeconds,
   resolveUniqueAudioOutputPath,
-  validateAudioOutputTarget
+  validateAudioOutputTarget,
+  validateTargetLufs
 } from "./media.js";
 import type {
   AudioFormat,
@@ -304,6 +306,11 @@ function validateGenerationPreconditions(options: {
   validateAudioOutputTarget(options.request, options.allowedOutputDir);
 
   let resolvedFfmpegPath: string | undefined;
+  if (options.request.targetLufs !== undefined) {
+    validateTargetLufs(options.request.targetLufs);
+  }
+
+  const needsPostProcess = Boolean(options.request.fitDuration) || options.request.targetLufs !== undefined;
   if (options.request.fitDuration) {
     if (!options.request.durationSeconds || options.request.durationSeconds <= 0) {
       throw new FlowMusicError({
@@ -313,12 +320,14 @@ function validateGenerationPreconditions(options: {
         next_action: "Pass both --duration <seconds> and --fit-duration (for example --duration 30 --fit-duration)."
       });
     }
+  }
+  if (needsPostProcess) {
     if (!options.request.outputPath && !options.request.outputDir) {
       throw new FlowMusicError({
         code: "INVALID_CONFIG",
-        message: "--fit-duration requires --out <file> or --out-dir <dir> so the audio file is saved locally.",
+        message: "--fit-duration / --target-lufs requires --out <file> or --out-dir <dir> so the audio file is saved locally.",
         charged: "no",
-        next_action: "Add --out ./bgm.mp3 or --out-dir ./bgm-output when using --fit-duration."
+        next_action: "Add --out ./bgm.mp3 or --out-dir ./bgm-output when using audio post-processing."
       });
     }
     resolvedFfmpegPath = assertFfmpegAvailable(options.ffmpegPath);
@@ -369,6 +378,7 @@ export function buildGenerateDryRunReport(options: {
     instrumental: prepared.instrumental,
     durationSeconds: options.request.durationSeconds,
     fitDuration: Boolean(options.request.fitDuration),
+    ...(options.request.targetLufs !== undefined ? { targetLufs: options.request.targetLufs } : {}),
     ...(resolvedFfmpegPath ? { ffmpegPath: resolvedFfmpegPath } : {}),
     ...(options.request.outputPath ? { outputPath: options.request.outputPath } : {}),
     ...(options.request.outputDir ? { outputDir: options.request.outputDir } : {}),
@@ -455,8 +465,12 @@ export async function runTrackedGenerationBatch(options: {
         lastCreditsRemaining = result.creditsRemaining;
       }
 
-      if (options.request.fitDuration && options.request.durationSeconds) {
-        const targetSeconds = options.request.durationSeconds;
+      const needsPostProcess =
+        (Boolean(options.request.fitDuration) && Boolean(options.request.durationSeconds)) ||
+        options.request.targetLufs !== undefined;
+
+      if (needsPostProcess) {
+        const targetSeconds = options.request.fitDuration ? options.request.durationSeconds : undefined;
         for (const track of result.tracks) {
           if (!track.localPath) {
             continue;
@@ -465,6 +479,7 @@ export async function runTrackedGenerationBatch(options: {
             const fitted = await fitAudioDurationWithFfmpeg({
               audioPath: track.localPath,
               targetSeconds,
+              targetLufs: options.request.targetLufs,
               sourceDurationSeconds: track.durationSeconds,
               ffmpegPath: resolvedFfmpegPath
             });
@@ -486,11 +501,17 @@ export async function runTrackedGenerationBatch(options: {
             } else if (options.request.provider === "gemini-music") {
               charged = "no";
             }
+            const retryFlags = [
+              targetSeconds !== undefined ? `--fit-duration ${targetSeconds}` : "",
+              options.request.targetLufs !== undefined ? `--target-lufs=${options.request.targetLufs}` : ""
+            ]
+              .filter(Boolean)
+              .join(" ");
             throw new FlowMusicError({
               code: "TASK_FAILED",
-              message: `Track ${track.trackId} was generated and saved to "${track.localPath}", but --fit-duration failed: ${fitReason}`,
+              message: `Track ${track.trackId} was generated and saved to "${track.localPath}", but audio post-processing failed: ${fitReason}`,
               charged,
-              next_action: `Original audio is preserved at "${track.localPath}". Trim it locally or run \`flowmusic download --provider ${options.request.provider} --track-id ${track.trackId} --out "${track.localPath}" --fit-duration ${targetSeconds}\`.`,
+              next_action: `Original audio is preserved at "${track.localPath}". Retry locally with \`flowmusic download --provider ${options.request.provider} --track-id ${track.trackId} --out "${track.localPath}" ${retryFlags}\`.`,
               details: {
                 trackId: track.trackId,
                 localPath: track.localPath,
@@ -498,6 +519,20 @@ export async function runTrackedGenerationBatch(options: {
               },
               cause: fitErr
             });
+          }
+        }
+      } else {
+        // 未开启裁剪/响度后处理时，若返回缺少时长，尽力用 ffprobe 补全真实时长供 gflow-cli 使用
+        for (const track of result.tracks) {
+          if (!track.localPath || track.durationSeconds !== undefined) {
+            continue;
+          }
+          const probedDuration = await probeAudioDurationSeconds(track.localPath, resolvedFfmpegPath);
+          if (probedDuration !== undefined) {
+            track.durationSeconds = probedDuration;
+            if (result.gflowAudio && result.gflowAudio.trackId === track.trackId) {
+              result.gflowAudio.durationSeconds = probedDuration;
+            }
           }
         }
       }

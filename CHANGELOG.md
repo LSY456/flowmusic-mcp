@@ -6,7 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `ffprobe` duration probing (`probeAudioDurationSeconds`) to backfill accurate `durationSeconds` on generated/downloaded/post-processed audio (zero new dependencies).
+- Voiceover-friendly loudness normalization (`--target-lufs <lufs>` / MCP `targetLufs`, `-40..-5` LUFS) merged into a single `ffmpeg` filter chain with `--fit-duration` to avoid double re-encoding.
 - Built-in Agent Skill (`skills/flowmusic-bgm/SKILL.md`, shipped in npm tarball) encoding the billing-safe `dry-run` -> `flowmusic_submit` -> `flowmusic_job_status` -> `gflow_video_assemble` workflow, plus architecture diagram in `README.md`.
+
+### Changed
+- Flow Music `doctor --deep` download canary now prefers `HEAD` (falling back to `Range` `GET` on HTTP 405 and calling `dispose()`) to avoid downloading the entire MP3 body during health checks.
 
 ### Fixed
 - Propagated `flowmusic_submit`'s `jobId` into `jobs.jsonl` (`jobKey` / `<jobId>:v<n>`) so `flowmusic_job_status` accurately recovers both single-variant and multi-variant tracks and errors after an MCP server restart.

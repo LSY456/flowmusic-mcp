@@ -535,20 +535,44 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       }
     }
 
-    // 3. 下载接口：用已有音轨发送 Range: bytes=0-0，不产生新扣费
+    // 3. 下载接口：优先 HEAD 探测响应头省流量，若服务端不支持（405）或 mock 未实现则回退 Range GET 并立即释放响应体
     if (firstClipId === undefined || !SAFE_CLIP_ID_RE.test(firstClipId)) {
       checks.push({ name: "download.audio", ok: true, detail: "Skipped: account has no existing track to probe." });
     } else {
-      const downloadRes = await request.get(
-        `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.downloadAudio(firstClipId, "mp3")}`,
-        { headers: { ...headers, range: "bytes=0-0" }, timeout: 30_000 }
-      );
+      const downloadUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.downloadAudio(firstClipId, "mp3")}`;
+      let downloadRes: Awaited<ReturnType<typeof request.get>> | null = null;
+      let probeMethod = "GET";
+
+      if (typeof request.head === "function") {
+        const headRes = await request.head(downloadUrl, { headers, timeout: 15_000 });
+        if (headRes.status() !== 405) {
+          downloadRes = headRes;
+          probeMethod = "HEAD";
+        } else if (typeof headRes.dispose === "function") {
+          await headRes.dispose().catch(() => {});
+        }
+      }
+
+      if (!downloadRes) {
+        downloadRes = await request.get(downloadUrl, {
+          headers: { ...headers, range: "bytes=0-0" },
+          timeout: 30_000
+        });
+      }
+
       const contentType = downloadRes.headers()["content-type"] ?? "";
       const audioLike = /^(audio\/|application\/octet-stream)/i.test(contentType);
+      const status = downloadRes.status();
+      const ok = downloadRes.ok() && audioLike;
+
+      if (typeof downloadRes.dispose === "function") {
+        await downloadRes.dispose().catch(() => {});
+      }
+
       checks.push({
         name: "download.audio",
-        ok: downloadRes.ok() && audioLike,
-        detail: `HTTP ${downloadRes.status()}, content-type=${contentType || "(none)"}`
+        ok,
+        detail: `${probeMethod} HTTP ${status}, content-type=${contentType || "(none)"}`
       });
     }
 

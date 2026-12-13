@@ -14,7 +14,9 @@ import {
 import {
   assertFfmpegAvailable,
   fitAudioDurationWithFfmpeg,
-  validateAudioOutputPath
+  probeAudioDurationSeconds,
+  validateAudioOutputPath,
+  validateTargetLufs
 } from "../core/media.js";
 import type { SerialTaskQueue } from "../core/queue.js";
 import type { AsyncJobStore } from "./jobs.js";
@@ -444,8 +446,12 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       async (args) => {
         try {
           validateAudioOutputPath(args.outputPath, deps.config.allowedOutputDir);
+          if (args.targetLufs !== undefined) {
+            validateTargetLufs(args.targetLufs);
+          }
           let ffmpegPath: string | undefined;
-          if (args.fitDurationSeconds !== undefined) {
+          const needsPostProcess = args.fitDurationSeconds !== undefined || args.targetLufs !== undefined;
+          if (needsPostProcess) {
             ffmpegPath = assertFfmpegAvailable();
           }
           const adapter = deps.registry.get(args.provider);
@@ -454,16 +460,22 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             billed: false,
             run: async () => deps.sessionPool.withPage((page) => adapter.download(page, args))
           });
-          if (args.fitDurationSeconds !== undefined) {
+          if (needsPostProcess) {
             const fitted = await fitAudioDurationWithFfmpeg({
               audioPath: result.outputPath,
               targetSeconds: args.fitDurationSeconds,
+              targetLufs: args.targetLufs,
               sourceDurationSeconds: result.gflowAudio?.durationSeconds,
               ffmpegPath
             });
             result.bytesWritten = fitted.bytesWritten;
             if (result.gflowAudio && fitted.fittedDurationSeconds !== undefined) {
               result.gflowAudio.durationSeconds = fitted.fittedDurationSeconds;
+            }
+          } else if (result.gflowAudio && result.gflowAudio.durationSeconds === undefined) {
+            const probed = await probeAudioDurationSeconds(result.outputPath);
+            if (probed !== undefined) {
+              result.gflowAudio.durationSeconds = probed;
             }
           }
           return formatJsonResult({ ok: true, result });

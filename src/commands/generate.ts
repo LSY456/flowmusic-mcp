@@ -14,6 +14,7 @@ export async function runGenerateCommand(options: {
   bgmPreset?: BgmPresetId;
   duration?: number;
   fitDuration?: boolean;
+  targetLufs?: number;
   variants?: number;
   dryRun?: boolean;
   instrumental?: boolean;
@@ -45,6 +46,7 @@ export async function runGenerateCommand(options: {
     bgmPreset: options.bgmPreset,
     durationSeconds: options.duration,
     fitDuration: options.fitDuration,
+    targetLufs: options.targetLufs,
     variants: options.variants,
     dryRun: options.dryRun,
     instrumental: options.instrumental,

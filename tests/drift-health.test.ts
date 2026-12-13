@@ -146,6 +146,43 @@ describe("FlowMusicAdapter.healthCheck", () => {
     expect(downloadCall?.[1]).toMatchObject({ headers: { range: "bytes=0-0" } });
   });
 
+  it("prefers HEAD for download canary to save bandwidth and falls back to Range GET on HTTP 405", async () => {
+    const routes = healthyFlowRoutes();
+    const disposeMock = vi.fn().mockResolvedValue(undefined);
+    const headMock = vi.fn().mockResolvedValue({
+      status: () => 200,
+      ok: () => true,
+      headers: () => ({ "content-type": "audio/mpeg" }),
+      dispose: disposeMock
+    });
+    const getMock = vi.fn().mockImplementation(async (url: string) => {
+      const matchedKey = Object.keys(routes).find((key) => url.includes(key));
+      return toResponse(matchedKey ? routes[matchedKey]! : { status: 404 });
+    });
+    const page = {
+      url: () => "https://www.flowmusic.app/",
+      evaluate: vi.fn().mockResolvedValue("mock-supabase-access-token"),
+      context: () => ({ request: { get: getMock, head: headMock } })
+    } as unknown as Page;
+
+    const report = await new FlowMusicAdapter().healthCheck(page);
+    expect(report.status).toBe("PASS");
+    expect(headMock).toHaveBeenCalledTimes(1);
+    expect(disposeMock).toHaveBeenCalledTimes(1);
+    expect(getMock.mock.calls.some(([url]) => String(url).includes("/__api/download/audio/"))).toBe(false);
+
+    // HEAD 返回 405 时自动回退到 Range GET
+    headMock.mockResolvedValueOnce({
+      status: () => 405,
+      ok: () => false,
+      headers: () => ({}),
+      dispose: disposeMock
+    });
+    const fallbackReport = await new FlowMusicAdapter().healthCheck(page);
+    expect(fallbackReport.status).toBe("PASS");
+    expect(getMock.mock.calls.some(([url]) => String(url).includes("/__api/download/audio/"))).toBe(true);
+  });
+
   it("returns DRIFT when the history response shape changes", async () => {
     const routes = healthyFlowRoutes();
     routes["/__api/clips/auth-user"] = { json: { items: [] } };

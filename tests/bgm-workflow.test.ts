@@ -15,7 +15,9 @@ import {
   buildFfmpegFitArgs,
   buildVariantOutputPath,
   detectFfmpegPath,
-  fitAudioDurationWithFfmpeg
+  fitAudioDurationWithFfmpeg,
+  probeAudioDurationSeconds,
+  validateTargetLufs
 } from "../src/core/media.js";
 import type { GenerateMusicResult } from "../src/core/types.js";
 
@@ -77,6 +79,30 @@ describe("P6 BGM workflow helpers", () => {
       fadeOutSeconds: 0
     });
     expect(argsNoFade).not.toContain("-af");
+
+    // 同时指定 targetLufs 和裁剪淡出时合并为单一 -af 滤镜链（一次转码）
+    const argsCombined = buildFfmpegFitArgs({
+      inputPath: "/tmp/in.mp3",
+      outputPath: "/tmp/out.mp3",
+      targetSeconds: 30,
+      fadeOutSeconds: 1.5,
+      targetLufs: -20
+    });
+    expect(argsCombined).toContain("loudnorm=I=-20:TP=-1.5:LRA=11,afade=t=out:st=28.5:d=1.5");
+
+    // 仅响度规范化时不加 -t
+    const argsLufsOnly = buildFfmpegFitArgs({
+      inputPath: "/tmp/in.mp3",
+      outputPath: "/tmp/out.mp3",
+      targetLufs: -22
+    });
+    expect(argsLufsOnly).not.toContain("-t");
+    expect(argsLufsOnly).toContain("loudnorm=I=-22:TP=-1.5:LRA=11");
+    expect(argsLufsOnly).toContain("-ar");
+    expect(argsLufsOnly).toContain("48000");
+
+    expect(() => validateTargetLufs(-2)).toThrow(/between -40 and -5/);
+    expect(() => validateTargetLufs(-50)).toThrow(/between -40 and -5/);
   });
 
   it("throws INVALID_CONFIG with charged=no when ffmpeg binary is missing", () => {
@@ -104,17 +130,28 @@ describe("P6 BGM workflow helpers", () => {
     const original = createSilentWavBuffer(4);
     fs.writeFileSync(wavPath, original);
 
-    const fitted = await fitAudioDurationWithFfmpeg({
+    // 1) 纯裁剪（不传 sourceDurationSeconds，由 ffprobe 自动探测原时长与裁剪后时长）
+    const trimmedOnly = await fitAudioDurationWithFfmpeg({
       audioPath: wavPath,
       targetSeconds: 2,
-      sourceDurationSeconds: 4,
       ffmpegPath: ffmpegBin
     });
+    expect(trimmedOnly.targetSeconds).toBe(2);
+    expect(trimmedOnly.fittedDurationSeconds).toBe(2);
+    expect(await probeAudioDurationSeconds(wavPath, ffmpegBin)).toBe(2);
+    expect(trimmedOnly.bytesWritten).toBeGreaterThan(44);
+    expect(trimmedOnly.bytesWritten).toBeLessThan(original.length);
 
-    expect(fitted.targetSeconds).toBe(2);
-    expect(fitted.fittedDurationSeconds).toBe(2);
-    expect(fitted.bytesWritten).toBeGreaterThan(44);
-    expect(fitted.bytesWritten).toBeLessThan(original.length);
+    // 2) 响度规范化（-20 LUFS，验证锁定 48kHz 不膨胀到 192kHz 且时长保持 2s）
+    const normalized = await fitAudioDurationWithFfmpeg({
+      audioPath: wavPath,
+      targetLufs: -20,
+      ffmpegPath: ffmpegBin
+    });
+    expect(normalized.targetLufs).toBe(-20);
+    expect(normalized.fittedDurationSeconds).toBe(2);
+    expect(normalized.bytesWritten).toBeGreaterThan(44);
+    expect(normalized.bytesWritten).toBeLessThan(250_000);
 
     // 当已知原曲已不长于目标时长时，不应强行改写时长为更长的 targetSeconds
     const shortRes = await fitAudioDurationWithFfmpeg({

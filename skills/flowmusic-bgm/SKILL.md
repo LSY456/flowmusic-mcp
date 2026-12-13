@@ -23,7 +23,7 @@ Use this skill whenever an agent generates background music via `flowmusic-mcp` 
 1. **Environment & balance check (0 credits)**:
    - Call `flowmusic_doctor` (and `flowmusic_credits` when using `flowmusic`).
 2. **Preflight check (0 credits)**:
-   - Call `flowmusic_submit` with `dryRun: true`, desired `provider`, `bgmPreset` (`vlog` | `cinematic` | `upbeat` | `ambient`), `durationSeconds`, `fitDuration: true`, `variants` (`1..5`), and `outputDir` or `outputPath`.
+   - Call `flowmusic_submit` with `dryRun: true`, desired `provider`, `bgmPreset` (`vlog` | `cinematic` | `upbeat` | `ambient`), `durationSeconds`, `fitDuration: true`, optional `targetLufs: -20` (for voiceover-friendly BGM), `variants` (`1..5`), and `outputDir` or `outputPath`.
 3. **Submit async generation**:
    - Call `flowmusic_submit` with `dryRun: false` (omit `dryRun`) and save the returned `jobId`.
 4. **Poll until terminal state**:
