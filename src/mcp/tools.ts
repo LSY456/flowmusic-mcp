@@ -586,6 +586,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             request: args,
             estimatedCredits,
             operationLabel: `flowmusic_submit:${args.provider}`,
+            jobId: job.jobId,
             executeVariant: async (variantRequest, variantIndex) => {
               deps.jobStore.markRunning(job.jobId, variantIndex - 1);
               const variantResult = await deps.queue.enqueue({

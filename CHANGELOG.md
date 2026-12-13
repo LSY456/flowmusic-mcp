@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Built-in Agent Skill (`skills/flowmusic-bgm/SKILL.md`, shipped in npm tarball) encoding the billing-safe `dry-run` -> `flowmusic_submit` -> `flowmusic_job_status` -> `gflow_video_assemble` workflow, plus architecture diagram in `README.md`.
+
+### Fixed
+- Propagated `flowmusic_submit`'s `jobId` into `jobs.jsonl` (`jobKey` / `<jobId>:v<n>`) so `flowmusic_job_status` accurately recovers both single-variant and multi-variant tracks and errors after an MCP server restart.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

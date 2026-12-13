@@ -24,7 +24,7 @@ describe("npm package release & tarball safety", () => {
     expect(PACKAGE_VERSION).toBe(pkg.version);
     expect(pkg.publishConfig?.registry).toBe("https://registry.npmjs.org/");
     expect(pkg.publishConfig?.access).toBe("public");
-    expect(pkg.files).toEqual(expect.arrayContaining(["dist", "README.md", "SPEC.md", "LICENSE"]));
+    expect(pkg.files).toEqual(expect.arrayContaining(["dist", "skills", "README.md", "SPEC.md", "LICENSE"]));
     expect(pkg.bin.flowmusic).toBe("./dist/cli.js");
     expect(pkg.bin["flowmusic-mcp"]).toBe("./dist/cli.js");
 
@@ -47,6 +47,7 @@ describe("npm package release & tarball safety", () => {
     expect(packedPaths).toContain("SPEC.md");
     expect(packedPaths).toContain("dist/cli.js");
     expect(packedPaths).toContain("dist/index.js");
+    expect(packedPaths).toContain("skills/flowmusic-bgm/SKILL.md");
 
     for (const filePath of packedPaths) {
       expect(filePath).not.toMatch(/\.probe-logs/i);

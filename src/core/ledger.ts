@@ -391,6 +391,8 @@ export async function runTrackedGenerationBatch(options: {
   request: GenerateMusicRequest;
   estimatedCredits: number;
   operationLabel: string;
+  /** 可选：由 flowmusic_submit 传入的异步任务 ID，写入账本以便进程重启后回查 */
+  jobId?: string;
   ffmpegPath?: string;
   executeVariant: (variantRequest: GenerateMusicRequest, variantIndex: number) => Promise<GenerateMusicResult>;
 }): Promise<GenerateMusicResult> {
@@ -428,6 +430,11 @@ export async function runTrackedGenerationBatch(options: {
     };
 
     try {
+      let variantJobKey: string | undefined;
+      if (options.jobId) {
+        variantJobKey = variants > 1 ? `${options.jobId}:v${variantIndex}` : options.jobId;
+      }
+
       const result = await runTrackedGeneration({
         ledgerPath: options.ledgerPath,
         allowedOutputDir: options.allowedOutputDir,
@@ -436,6 +443,7 @@ export async function runTrackedGenerationBatch(options: {
         estimatedCredits: options.estimatedCredits,
         operationLabel:
           variants > 1 ? `${options.operationLabel}#v${variantIndex}` : options.operationLabel,
+        jobKey: variantJobKey,
         execute: () => options.executeVariant(variantRequest, variantIndex)
       });
 
@@ -574,6 +582,8 @@ export async function runTrackedGeneration(options: {
   request: GenerateMusicRequest;
   estimatedCredits: number;
   operationLabel: string;
+  /** 可选：自定义账本任务键，用于与外部异步任务 ID 对齐 */
+  jobKey?: string;
   execute: () => Promise<GenerateMusicResult>;
 }): Promise<GenerateMusicResult> {
   options.budget.assertCanSpend(options.estimatedCredits, options.operationLabel);
@@ -588,7 +598,7 @@ export async function runTrackedGeneration(options: {
   );
   const now = new Date().toISOString();
   const baseRecord: JobLedgerRecord = {
-    jobKey: crypto.randomUUID(),
+    jobKey: options.jobKey || crypto.randomUUID(),
     provider: options.request.provider,
     status: "submitted",
     prompt: prepared.prompt,

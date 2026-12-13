@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { appendJobRecord } from "../src/core/ledger.js";
+import { BudgetGuard } from "../src/core/budget.js";
+import { appendJobRecord, runTrackedGenerationBatch } from "../src/core/ledger.js";
 import { createAsyncJobStore } from "../src/mcp/jobs.js";
 
 describe("AsyncJobStore (P7 flowmusic_submit / flowmusic_job_status)", () => {
@@ -80,5 +81,57 @@ describe("AsyncJobStore (P7 flowmusic_submit / flowmusic_job_status)", () => {
     expect(recovered?.status).toBe("succeeded");
     expect(recovered?.provider).toBe("flowmusic");
     expect(freshStore.getJob("non-existent-id", ledgerPath)).toBeNull();
+  });
+
+  it("propagates submit jobId into ledger for multi-variant batch and recovers tracks after restart", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowmusic-async-restart-batch-"));
+    const ledgerPath = path.join(tmpDir, "jobs.jsonl");
+    const budget = new BudgetGuard({ noSpend: false, maxCredits: 15 });
+
+    const originalStore = createAsyncJobStore();
+    const submitted = originalStore.createJob({
+      provider: "flowmusic",
+      variants: 2,
+      totalEstimatedCredits: 10
+    });
+
+    await runTrackedGenerationBatch({
+      ledgerPath,
+      budget,
+      request: {
+        provider: "flowmusic",
+        prompt: "uplifting synthwave",
+        title: "Neon Drive",
+        variants: 2,
+        outputPath: path.join(tmpDir, "neon.mp3")
+      },
+      estimatedCredits: 5,
+      operationLabel: "flowmusic_submit:flowmusic",
+      jobId: submitted.jobId,
+      executeVariant: async (variantReq, variantIndex) => ({
+        provider: "flowmusic",
+        tracks: [
+          {
+            trackId: `clip-0000000${variantIndex}`,
+            provider: "flowmusic",
+            title: variantReq.title,
+            localPath: variantReq.outputPath
+          }
+        ],
+        creditsUsed: 5,
+        creditsRemaining: 500 - variantIndex * 5
+      })
+    });
+
+    // 模拟 MCP 进程重启：使用全新的空 AsyncJobStore 仅凭原 jobId 查询账本
+    const restartedStore = createAsyncJobStore();
+    const recovered = restartedStore.getJob(submitted.jobId, ledgerPath);
+    expect(recovered).not.toBeNull();
+    expect(recovered?.status).toBe("succeeded");
+    expect(recovered?.variants).toBe(2);
+    expect(recovered?.completedVariants).toBe(2);
+    expect(recovered?.totalEstimatedCredits).toBe(10);
+    expect(recovered?.result?.creditsUsed).toBe(10);
+    expect(recovered?.result?.tracks.map((t) => t.trackId)).toEqual(["clip-00000001", "clip-00000002"]);
   });
 });
