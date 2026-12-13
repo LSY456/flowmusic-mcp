@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { getDefaultEstimatedCredits } from "../src/config/env.js";
 import { BudgetGuard } from "../src/core/budget.js";
 import { isFlowMusicError } from "../src/core/errors.js";
 import {
@@ -92,7 +93,7 @@ describe("P6 BGM workflow helpers", () => {
     }
   });
 
-  it("trims a real WAV file atomically when local ffmpeg is installed", () => {
+  it("trims a real WAV file atomically when local ffmpeg is installed and preserves shorter tracks", async () => {
     const ffmpegBin = detectFfmpegPath();
     if (!ffmpegBin) {
       return;
@@ -103,15 +104,40 @@ describe("P6 BGM workflow helpers", () => {
     const original = createSilentWavBuffer(4);
     fs.writeFileSync(wavPath, original);
 
-    const fitted = fitAudioDurationWithFfmpeg({
+    const fitted = await fitAudioDurationWithFfmpeg({
       audioPath: wavPath,
       targetSeconds: 2,
+      sourceDurationSeconds: 4,
       ffmpegPath: ffmpegBin
     });
 
     expect(fitted.targetSeconds).toBe(2);
+    expect(fitted.fittedDurationSeconds).toBe(2);
     expect(fitted.bytesWritten).toBeGreaterThan(44);
     expect(fitted.bytesWritten).toBeLessThan(original.length);
+
+    // 当已知原曲已不长于目标时长时，不应强行改写时长为更长的 targetSeconds
+    const shortRes = await fitAudioDurationWithFfmpeg({
+      audioPath: wavPath,
+      targetSeconds: 10,
+      sourceDurationSeconds: 2,
+      ffmpegPath: ffmpegBin
+    });
+    expect(shortRes.fittedDurationSeconds).toBe(2);
+    expect(shortRes.fadeOutSeconds).toBe(0);
+
+    // 损坏文件导致 ffmpeg 失败时，原文件必须完整保留
+    const corruptPath = path.join(tmpDir, "corrupt.mp3");
+    const corruptContent = Buffer.from("not-a-valid-audio-stream");
+    fs.writeFileSync(corruptPath, corruptContent);
+    await expect(
+      fitAudioDurationWithFfmpeg({
+        audioPath: corruptPath,
+        targetSeconds: 2,
+        ffmpegPath: ffmpegBin
+      })
+    ).rejects.toMatchObject({ code: "TASK_FAILED", charged: "no" });
+    expect(fs.readFileSync(corruptPath).equals(corruptContent)).toBe(true);
   });
 });
 
@@ -282,6 +308,116 @@ describe("P6 dry-run & multi-variant batch generation", () => {
         const completed = err.details?.completedTracks as Array<{ trackId: string }>;
         expect(completed).toHaveLength(1);
         expect(completed[0]?.trackId).toBe("track-first-ok");
+      }
+    }
+  });
+
+  it("allows gemini-music multi-variant generation with 0 default credits and does not report charged=yes on failure", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowmusic-gemini-batch-"));
+    const ledgerPath = path.join(tmpDir, "jobs.jsonl");
+    const budget = new BudgetGuard({ noSpend: false, maxCredits: 10 });
+    const defaultGeminiCredits = getDefaultEstimatedCredits("gemini-music");
+    expect(defaultGeminiCredits).toBe(0);
+
+    // 3 变体 * 0 积分不会触发 MAX_CREDITS=10 误拦
+    const preview = buildGenerateDryRunReport({
+      budget,
+      request: {
+        provider: "gemini-music",
+        prompt: "ambient synth",
+        variants: 3
+      },
+      estimatedCredits: defaultGeminiCredits,
+      operationLabel: "cli_generate:gemini-music"
+    });
+    expect(preview.totalEstimatedCredits).toBe(0);
+
+    try {
+      await runTrackedGenerationBatch({
+        ledgerPath,
+        budget,
+        request: {
+          provider: "gemini-music",
+          prompt: "ambient synth",
+          variants: 2,
+          outputDir: tmpDir
+        },
+        estimatedCredits: defaultGeminiCredits,
+        operationLabel: "cli_generate:gemini-music",
+        executeVariant: async (_variantReq, variantIndex): Promise<GenerateMusicResult> => {
+          if (variantIndex === 1) {
+            return {
+              provider: "gemini-music",
+              tracks: [{ trackId: "gemini-v1", provider: "gemini-music", localPath: path.join(tmpDir, "v1.mp3") }]
+            };
+          }
+          throw new Error("Gemini timeout on v2");
+        }
+      });
+      expect.unreachable("should have thrown");
+    } catch (err) {
+      expect(isFlowMusicError(err)).toBe(true);
+      if (isFlowMusicError(err)) {
+        expect(err.charged).toBe("no");
+      }
+    }
+  });
+
+  it("keeps both variant 1 and variant 2 in completedTracks when variant 2 fails during --fit-duration", async () => {
+    const ffmpegBin = detectFfmpegPath();
+    if (!ffmpegBin) {
+      return;
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowmusic-batch-fit-fail-"));
+    const ledgerPath = path.join(tmpDir, "jobs.jsonl");
+    const budget = new BudgetGuard({ noSpend: false, maxCredits: 20 });
+
+    try {
+      await runTrackedGenerationBatch({
+        ledgerPath,
+        budget,
+        request: {
+          provider: "flowmusic",
+          prompt: "cinematic strings",
+          durationSeconds: 2,
+          fitDuration: true,
+          variants: 2,
+          outputPath: path.join(tmpDir, "bgm.mp3")
+        },
+        estimatedCredits: 5,
+        operationLabel: "cli_generate:flowmusic",
+        ffmpegPath: ffmpegBin,
+        executeVariant: async (variantReq, variantIndex): Promise<GenerateMusicResult> => {
+          const outPath = variantReq.outputPath!;
+          if (variantIndex === 1) {
+            fs.writeFileSync(outPath, createSilentWavBuffer(4));
+          } else {
+            // 第 2 首写入无效音频内容以触发 ffmpeg 裁剪失败
+            fs.writeFileSync(outPath, Buffer.from("corrupt-audio-v2"));
+          }
+          return {
+            provider: "flowmusic",
+            tracks: [
+              {
+                trackId: `track-v${variantIndex}`,
+                provider: "flowmusic",
+                localPath: outPath,
+                durationSeconds: 4
+              }
+            ],
+            creditsUsed: 5,
+            creditsRemaining: 500 - variantIndex * 5
+          };
+        }
+      });
+      expect.unreachable("should have thrown");
+    } catch (err) {
+      expect(isFlowMusicError(err)).toBe(true);
+      if (isFlowMusicError(err)) {
+        expect(err.charged).toBe("yes");
+        const completed = err.details?.completedTracks as Array<{ trackId: string }>;
+        expect(completed.map((t) => t.trackId)).toEqual(["track-v1", "track-v2"]);
       }
     }
   });

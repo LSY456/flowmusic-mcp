@@ -302,10 +302,6 @@ function validateGenerationPreconditions(options: {
   }
 
   validateAudioOutputTarget(options.request, options.allowedOutputDir);
-  if (variants > 1 && options.request.outputPath) {
-    const firstVariantPath = buildVariantOutputPath(options.request.outputPath, 1, variants);
-    validateAudioOutputTarget({ outputPath: firstVariantPath }, options.allowedOutputDir);
-  }
 
   let resolvedFfmpegPath: string | undefined;
   if (options.request.fitDuration) {
@@ -458,19 +454,30 @@ export async function runTrackedGenerationBatch(options: {
             continue;
           }
           try {
-            fitAudioDurationWithFfmpeg({
+            const fitted = await fitAudioDurationWithFfmpeg({
               audioPath: track.localPath,
               targetSeconds,
+              sourceDurationSeconds: track.durationSeconds,
               ffmpegPath: resolvedFfmpegPath
             });
-            track.durationSeconds = targetSeconds;
-            if (result.gflowAudio && result.gflowAudio.trackId === track.trackId) {
-              result.gflowAudio.durationSeconds = targetSeconds;
+            if (fitted.fittedDurationSeconds !== undefined) {
+              track.durationSeconds = fitted.fittedDurationSeconds;
+              if (result.gflowAudio && result.gflowAudio.trackId === track.trackId) {
+                result.gflowAudio.durationSeconds = fitted.fittedDurationSeconds;
+              }
             }
           } catch (fitErr) {
             const fitReason = fitErr instanceof Error ? fitErr.message : String(fitErr);
-            const charged: ChargedStatus =
-              result.creditsUsed !== undefined && result.creditsUsed > 0 ? "yes" : "maybe";
+            let charged: ChargedStatus = "maybe";
+            if (result.creditsUsed !== undefined) {
+              if (result.creditsUsed > 0) {
+                charged = "yes";
+              } else {
+                charged = "no";
+              }
+            } else if (options.request.provider === "gemini-music") {
+              charged = "no";
+            }
             throw new FlowMusicError({
               code: "TASK_FAILED",
               message: `Track ${track.trackId} was generated and saved to "${track.localPath}", but --fit-duration failed: ${fitReason}`,
@@ -496,24 +503,50 @@ export async function runTrackedGenerationBatch(options: {
         let errCode: FlowMusicError["code"] = "TASK_FAILED";
         let errNextAction = "Inspect completedTracks and run `flowmusic recover` before retrying manually.";
         let errDetails: Record<string, unknown> = {};
+        let innerCharged: ChargedStatus | undefined;
+
         if (isFlowMusicError(err)) {
           errCode = err.code;
           errNextAction = err.next_action;
+          innerCharged = err.charged;
           if (err.details) {
             errDetails = err.details;
           }
         }
+
+        // 保留内层更完整的 completedTracks（例如第 2 首已落盘但裁剪失败），避免覆盖丢失已付费音轨
+        const mergedCompletedTracks: GeneratedTrack[] = [...completedTracks];
+        const seenTrackIds = new Set(mergedCompletedTracks.map((t) => t.trackId));
+        if (Array.isArray(errDetails.completedTracks)) {
+          for (const candidate of errDetails.completedTracks as GeneratedTrack[]) {
+            if (candidate && typeof candidate.trackId === "string" && !seenTrackIds.has(candidate.trackId)) {
+              seenTrackIds.add(candidate.trackId);
+              mergedCompletedTracks.push(candidate);
+            }
+          }
+        }
+
+        // 根据真实累计扣费判断 charged，避免免费引擎（如 Gemini）被误报为 yes
+        let finalCharged: ChargedStatus = "maybe";
+        if (totalCreditsUsed > 0) {
+          finalCharged = "yes";
+        } else if (innerCharged !== undefined) {
+          finalCharged = innerCharged;
+        } else if (options.request.provider === "gemini-music") {
+          finalCharged = "no";
+        }
+
         const errMessage = err instanceof Error ? err.message : String(err);
 
         throw new FlowMusicError({
           code: errCode,
           message: `Variant ${variantIndex}/${variants} failed (${completedTracks.length} earlier track(s) succeeded): ${errMessage}`,
-          charged: "yes",
+          charged: finalCharged,
           next_action: errNextAction,
           details: {
             ...errDetails,
             failedVariant: variantIndex,
-            completedTracks
+            completedTracks: mergedCompletedTracks
           },
           cause: err
         });

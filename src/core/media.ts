@@ -1,6 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { FlowMusicError } from "./errors.js";
 import type {
   AudioFormat,
@@ -252,15 +255,22 @@ export function buildFfmpegFitArgs(options: {
 }
 
 /**
- * 使用本机 ffmpeg 将已落盘的音频精准裁剪至目标秒数并附加平滑末尾淡出。
+ * 异步使用本机 ffmpeg 将已落盘的音频裁剪至目标秒数并附加平滑末尾淡出（不阻塞 MCP 事件循环）。
  * 先输出到同目录临时文件再原子替换，失败时清理临时文件并完整保留原音频。
+ * 若已知原曲时长且不长于目标时长，则不强行改写时长，避免把短音频误报为更长时长。
  */
-export function fitAudioDurationWithFfmpeg(options: {
+export async function fitAudioDurationWithFfmpeg(options: {
   audioPath: string;
   targetSeconds: number;
+  sourceDurationSeconds?: number;
   fadeOutSeconds?: number;
   ffmpegPath?: string;
-}): { targetSeconds: number; fadeOutSeconds: number; bytesWritten: number } {
+}): Promise<{
+  targetSeconds: number;
+  fittedDurationSeconds?: number;
+  fadeOutSeconds: number;
+  bytesWritten: number;
+}> {
   if (!Number.isFinite(options.targetSeconds) || options.targetSeconds <= 0) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",
@@ -278,6 +288,22 @@ export function fitAudioDurationWithFfmpeg(options: {
       charged: "no",
       next_action: "Verify the audio file path and retry."
     });
+  }
+
+  // 已知原曲已不长于目标时长时无需裁剪，原样保留文件与真实时长
+  if (
+    options.sourceDurationSeconds !== undefined &&
+    Number.isFinite(options.sourceDurationSeconds) &&
+    options.sourceDurationSeconds > 0 &&
+    options.sourceDurationSeconds <= options.targetSeconds
+  ) {
+    const stat = fs.statSync(resolvedAudioPath);
+    return {
+      targetSeconds: options.targetSeconds,
+      fittedDurationSeconds: options.sourceDurationSeconds,
+      fadeOutSeconds: 0,
+      bytesWritten: stat.size
+    };
   }
 
   const ffmpegBin = assertFfmpegAvailable(options.ffmpegPath);
@@ -298,14 +324,25 @@ export function fitAudioDurationWithFfmpeg(options: {
   });
 
   try {
-    execFileSync(ffmpegBin, args, {
-      stdio: ["ignore", "ignore", "pipe"],
-      timeout: 60_000
+    await execFileAsync(ffmpegBin, args, {
+      timeout: 60_000,
+      windowsHide: true
     });
     fs.renameSync(tempPath, resolvedAudioPath);
     const stat = fs.statSync(resolvedAudioPath);
+
+    let fittedDurationSeconds: number | undefined;
+    if (
+      options.sourceDurationSeconds !== undefined &&
+      Number.isFinite(options.sourceDurationSeconds) &&
+      options.sourceDurationSeconds > options.targetSeconds
+    ) {
+      fittedDurationSeconds = options.targetSeconds;
+    }
+
     return {
       targetSeconds: options.targetSeconds,
+      fittedDurationSeconds,
       fadeOutSeconds,
       bytesWritten: stat.size
     };

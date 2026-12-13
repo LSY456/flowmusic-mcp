@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ProviderRegistry } from "../adapters/base.js";
 import { detectLocalBrowser } from "../browser/chrome.js";
 import type { BrowserSessionPool } from "../browser/session-pool.js";
-import type { RuntimeConfig } from "../config/env.js";
+import { getDefaultEstimatedCredits, type RuntimeConfig } from "../config/env.js";
 import type { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError, isFlowMusicError, toFlowMusicError } from "../core/errors.js";
 import {
@@ -302,14 +302,15 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             run: async () => deps.sessionPool.withPage((page) => adapter.download(page, args))
           });
           if (args.fitDurationSeconds !== undefined) {
-            const fitted = fitAudioDurationWithFfmpeg({
+            const fitted = await fitAudioDurationWithFfmpeg({
               audioPath: result.outputPath,
               targetSeconds: args.fitDurationSeconds,
+              sourceDurationSeconds: result.gflowAudio?.durationSeconds,
               ffmpegPath
             });
             result.bytesWritten = fitted.bytesWritten;
-            if (result.gflowAudio) {
-              result.gflowAudio.durationSeconds = fitted.targetSeconds;
+            if (result.gflowAudio && fitted.fittedDurationSeconds !== undefined) {
+              result.gflowAudio.durationSeconds = fitted.fittedDurationSeconds;
             }
           }
           return formatJsonResult({ ok: true, result });
@@ -330,12 +331,13 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       async (args) => {
         try {
           const adapter = deps.registry.get(args.provider);
+          const estimatedCredits = args.estimatedCredits ?? getDefaultEstimatedCredits(args.provider);
           if (args.dryRun) {
             const preview = buildGenerateDryRunReport({
               allowedOutputDir: deps.config.allowedOutputDir,
               budget: deps.budget,
               request: args,
-              estimatedCredits: args.estimatedCredits,
+              estimatedCredits,
               operationLabel: `flowmusic_generate:${args.provider}`
             });
             return formatJsonResult({ ok: true, result: preview });
@@ -346,7 +348,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             allowedOutputDir: deps.config.allowedOutputDir,
             budget: deps.budget,
             request: args,
-            estimatedCredits: args.estimatedCredits,
+            estimatedCredits,
             operationLabel: `flowmusic_generate:${args.provider}`,
             executeVariant: (variantRequest, variantIndex) =>
               deps.queue.enqueue({

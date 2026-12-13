@@ -1,6 +1,6 @@
 import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
-import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK, resolveRuntimeConfig } from "../config/env.js";
+import { getDefaultEstimatedCredits, resolveRuntimeConfig } from "../config/env.js";
 import { BudgetGuard } from "../core/budget.js";
 import { buildGenerateDryRunReport, runTrackedGenerationBatch } from "../core/ledger.js";
 import { SerialTaskQueue } from "../core/queue.js";
@@ -37,7 +37,7 @@ export async function runGenerateCommand(options: {
   const registry = createDefaultRegistry();
   const adapter = registry.get(options.provider);
 
-  const estimatedCredits = options.estimatedCredits ?? DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK;
+  const estimatedCredits = options.estimatedCredits ?? getDefaultEstimatedCredits(options.provider);
   const request: GenerateMusicRequest = {
     provider: options.provider,
     prompt: options.prompt,
