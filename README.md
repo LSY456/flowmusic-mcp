@@ -21,10 +21,10 @@
 
 ```bash
 # 免克隆直接运行指定版本的离线包
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.1.0/flowmusic-mcp-0.1.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.2.0/flowmusic-mcp-0.2.0.tgz doctor
 
 # 或全局安装
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.1.0/flowmusic-mcp-0.1.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.2.0/flowmusic-mcp-0.2.0.tgz
 ```
 
 ### 从源码本地构建

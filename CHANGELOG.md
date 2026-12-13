@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 - MCP async two-step tools `flowmusic_submit` + `flowmusic_job_status` (with local ledger fallback) to avoid client timeouts on long-running music generations; `flowmusic_submit` is omitted under `--no-spend`.
 - MCP standard `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) across all 10 tools (migrated from deprecated `server.tool` to `server.registerTool`) plus optional `notifications/progress` updates on `flowmusic_generate`.
