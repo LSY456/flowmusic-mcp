@@ -38,9 +38,15 @@ describe("MCP tool registration & --no-spend filtering", () => {
     expect(selectToolsForMode(true).every((t) => !t.spendsCredits)).toBe(true);
   });
 
-  it("calibrates default estimatedCredits for flowmusic_generate to 5 credits", () => {
-    const parsed = GenerateMusicInputSchema.parse({ prompt: "calm piano bgm" });
-    expect(parsed.estimatedCredits).toBe(DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK);
-    expect(parsed.estimatedCredits).toBe(5);
+  it("calibrates default estimatedCredits by provider (5 for flowmusic, 0 for gemini-music)", () => {
+    const flowParsed = GenerateMusicInputSchema.parse({ prompt: "calm piano bgm" });
+    expect(flowParsed.estimatedCredits).toBe(DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK);
+    expect(flowParsed.estimatedCredits).toBe(5);
+
+    const geminiParsed = GenerateMusicInputSchema.parse({
+      provider: "gemini-music",
+      prompt: "calm piano bgm"
+    });
+    expect(geminiParsed.estimatedCredits).toBe(0);
   });
 });

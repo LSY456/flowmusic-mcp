@@ -43,14 +43,15 @@ export async function runDownloadCommand(options: {
     });
 
     if (options.fitDuration !== undefined) {
-      const fitted = fitAudioDurationWithFfmpeg({
+      const fitted = await fitAudioDurationWithFfmpeg({
         audioPath: result.outputPath,
         targetSeconds: options.fitDuration,
+        sourceDurationSeconds: result.gflowAudio?.durationSeconds,
         ffmpegPath
       });
       result.bytesWritten = fitted.bytesWritten;
-      if (result.gflowAudio) {
-        result.gflowAudio.durationSeconds = fitted.targetSeconds;
+      if (result.gflowAudio && fitted.fittedDurationSeconds !== undefined) {
+        result.gflowAudio.durationSeconds = fitted.fittedDurationSeconds;
       }
     }
 

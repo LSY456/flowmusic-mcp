@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK } from "../config/env.js";
+import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK, getDefaultEstimatedCredits } from "../config/env.js";
 
 export const ProviderIdSchema = z.enum(["flowmusic", "gemini-music"]);
 export const AudioFormatSchema = z.enum(["mp3", "wav"]);
@@ -62,9 +62,9 @@ export const GenerateMusicInputShape = {
   estimatedCredits: z
     .number()
     .nonnegative()
-    .default(DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK)
+    .optional()
     .describe(
-      `Estimated credits for this request (default ${DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK}), validated against FLOW_MUSIC_MAX_CREDITS`
+      `Estimated credits per track (default: ${DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK} for flowmusic, 0 for gemini-music), validated against FLOW_MUSIC_MAX_CREDITS`
     )
 };
 
@@ -82,5 +82,8 @@ export const DownloadTrackInputShape = {
     .describe("Optional: trim and fade out the downloaded audio to exact seconds using local ffmpeg")
 };
 
-export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape);
+export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape).transform((val) => ({
+  ...val,
+  estimatedCredits: val.estimatedCredits ?? getDefaultEstimatedCredits(val.provider)
+}));
 export const DownloadTrackInputSchema = z.object(DownloadTrackInputShape);

@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { FlowMusicError } from "../core/errors.js";
+import type { ProviderId } from "../core/types.js";
 
 const requireJson = createRequire(import.meta.url);
 const rawPackageJson = requireJson("../../package.json") as { version?: unknown };
@@ -35,6 +36,16 @@ export interface RuntimeConfig {
 
 /** Flow Music 实机核实的单首歌曲默认消耗积分 */
 export const DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK = 5;
+
+/**
+ * 按 Provider 返回单首生成的默认预估积分（Gemini Music 免费返回 0，Flow Music 默认 5）。
+ */
+export function getDefaultEstimatedCredits(provider: ProviderId): number {
+  if (provider === "gemini-music") {
+    return 0;
+  }
+  return DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK;
+}
 
 /** 默认单次预算上限（可覆盖 2 首 Flow Music 生成，超出需显式调高） */
 export const DEFAULT_MAX_CREDITS = 10;

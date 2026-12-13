@@ -10,7 +10,6 @@ import { runMcpCommand } from "./commands/mcp.js";
 import { runProbe } from "./commands/probe.js";
 import { runRecoverCommand } from "./commands/recover.js";
 import {
-  DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK,
   PACKAGE_VERSION,
   parseCliNonNegativeInt,
   parseCliNonNegativeNumber,
@@ -151,9 +150,8 @@ program
   .option("-f, --format <format>", "Download format: mp3 | wav", parseFormat)
   .option(
     "--estimated-credits <n>",
-    "Estimated credit cost for BudgetGuard check",
-    (v) => parseCliNonNegativeNumber(v, "--estimated-credits"),
-    DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK
+    "Estimated credit cost per track for BudgetGuard (default: 5 for flowmusic, 0 for gemini-music)",
+    (v) => parseCliNonNegativeNumber(v, "--estimated-credits")
   )
   .option("--no-spend", "Block credit-spending execution")
   .option("--headed", "Show browser window during generation", false)
@@ -172,7 +170,7 @@ program
       out?: string;
       outDir?: string;
       format?: AudioFormat;
-      estimatedCredits: number;
+      estimatedCredits?: number;
       spend: boolean;
       headed: boolean;
       userDataDir?: string;
