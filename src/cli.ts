@@ -13,7 +13,8 @@ import {
   PACKAGE_VERSION,
   parseCliNonNegativeInt,
   parseCliNonNegativeNumber,
-  parseCliPositiveInt
+  parseCliPositiveInt,
+  parseCliTargetLufs
 } from "./config/env.js";
 import { isFlowMusicError } from "./core/errors.js";
 import type { AudioFormat, BgmPresetId, ProviderId } from "./core/types.js";
@@ -140,6 +141,11 @@ program
     parseCliPositiveInt(v, "--duration")
   )
   .option("--fit-duration", "Trim and fade out downloaded audio to exact --duration using local ffmpeg", false)
+  .option(
+    "--target-lufs <lufs>",
+    "Normalize downloaded audio loudness to target LUFS (-40..-5, e.g. --target-lufs=-20 for voiceover BGM)",
+    (v) => parseCliTargetLufs(v, "--target-lufs")
+  )
   .option("--variants <n>", "Generate N sequential variants (1..5), checked as total budget before starting", (v) =>
     parseCliPositiveInt(v, "--variants")
   )
@@ -164,6 +170,7 @@ program
       bgmPreset?: BgmPresetId;
       duration?: number;
       fitDuration: boolean;
+      targetLufs?: number;
       variants?: number;
       dryRun: boolean;
       instrumental?: boolean;
@@ -182,6 +189,7 @@ program
         bgmPreset: opts.bgmPreset,
         duration: opts.duration,
         fitDuration: opts.fitDuration,
+        targetLufs: opts.targetLufs,
         variants: opts.variants,
         dryRun: opts.dryRun,
         instrumental: opts.instrumental,
@@ -228,6 +236,11 @@ program
   .option("--fit-duration <seconds>", "Trim and fade out downloaded audio to exact seconds using local ffmpeg", (v) =>
     parseCliPositiveInt(v, "--fit-duration")
   )
+  .option(
+    "--target-lufs <lufs>",
+    "Normalize downloaded audio loudness to target LUFS (-40..-5, e.g. --target-lufs=-20)",
+    (v) => parseCliTargetLufs(v, "--target-lufs")
+  )
   .option("--headed", "Show browser window during download", false)
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
   .action(
@@ -237,6 +250,7 @@ program
       out: string;
       format?: AudioFormat;
       fitDuration?: number;
+      targetLufs?: number;
       headed: boolean;
       userDataDir?: string;
     }) => {

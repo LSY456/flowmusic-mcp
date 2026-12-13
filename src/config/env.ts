@@ -263,6 +263,31 @@ export function parseCliNonNegativeNumber(raw: string, flagName: string): number
   return parsed;
 }
 
+/**
+ * 校验 CLI 响度目标参数（单位 LUFS，合理区间 -40 到 -5，视频配音推荐 -22 至 -18）。
+ */
+export function parseCliTargetLufs(raw: string, flagName: string): number {
+  const trimmed = raw.trim();
+  if (!/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid LUFS value "${raw}" for ${flagName}.`,
+      charged: "no",
+      next_action: `Pass a numeric LUFS target between -40 and -5 (e.g. ${flagName}=-20).`
+    });
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < -40 || parsed > -5) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `${flagName} must be between -40 and -5 LUFS, received "${raw}".`,
+      charged: "no",
+      next_action: `Pass a value between -40 and -5 (e.g. ${flagName}=-20 for voiceover-friendly BGM).`
+    });
+  }
+  return parsed;
+}
+
 export function resolveRuntimeConfig(
   options: {
     noSpend?: boolean;

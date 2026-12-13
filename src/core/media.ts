@@ -235,19 +235,109 @@ export function assertFfmpegAvailable(explicitPath?: string): string {
 }
 
 /**
- * 构造调用 ffmpeg 裁剪并添加末尾淡出效果的参数数组（纯参数数组，杜绝 shell 注入）。
+ * 根据可选的 ffmpeg 路径推导同目录 ffprobe，或读取 FLOW_MUSIC_FFPROBE_PATH / PATH 中的 ffprobe。
+ */
+export function resolveFfprobePath(ffmpegPath?: string): string {
+  const envProbe = process.env.FLOW_MUSIC_FFPROBE_PATH?.trim();
+  if (envProbe) {
+    return envProbe;
+  }
+  if (ffmpegPath && ffmpegPath.trim() && ffmpegPath.trim() !== "ffmpeg") {
+    const parsed = path.parse(ffmpegPath.trim());
+    if (parsed.dir) {
+      return path.join(parsed.dir, `ffprobe${parsed.ext}`);
+    }
+  }
+  return "ffprobe";
+}
+
+/**
+ * 使用本机 ffprobe 异步读取本地音频文件的真实时长（秒，保留两位小数）。
+ * 未安装 ffprobe 或探测失败时返回 undefined，不中断主流程。
+ */
+export async function probeAudioDurationSeconds(
+  audioPath: string,
+  ffmpegPath?: string
+): Promise<number | undefined> {
+  const resolved = path.resolve(audioPath);
+  if (!fs.existsSync(resolved)) {
+    return undefined;
+  }
+
+  const ffprobeBin = resolveFfprobePath(ffmpegPath);
+  try {
+    const { stdout } = await execFileAsync(
+      ffprobeBin,
+      [
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        resolved
+      ],
+      { timeout: 10_000, windowsHide: true }
+    );
+    const parsed = Number(stdout.trim());
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.round(parsed * 100) / 100;
+    }
+  } catch {
+    // ffprobe 为可选增强，不可用时静默回退
+  }
+  return undefined;
+}
+
+/**
+ * 校验目标响度 LUFS 范围（-40 到 -5），防止无效参数导致 ffmpeg 报错。
+ */
+export function validateTargetLufs(targetLufs: number): number {
+  if (!Number.isFinite(targetLufs) || targetLufs < -40 || targetLufs > -5) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid targetLufs (${String(targetLufs)}); must be between -40 and -5 LUFS.`,
+      charged: "no",
+      next_action: "Pass targetLufs between -40 and -5 (e.g. -20 for voiceover-friendly BGM)."
+    });
+  }
+  return targetLufs;
+}
+
+/**
+ * 构造调用 ffmpeg 进行裁剪、末尾淡出与响度规范化的参数数组（单次转码合并滤镜，杜绝 shell 注入）。
  */
 export function buildFfmpegFitArgs(options: {
   inputPath: string;
   outputPath: string;
-  targetSeconds: number;
-  fadeOutSeconds: number;
+  targetSeconds?: number;
+  fadeOutSeconds?: number;
+  targetLufs?: number;
 }): string[] {
-  const args = ["-y", "-v", "error", "-i", options.inputPath, "-t", String(options.targetSeconds)];
+  const args = ["-y", "-v", "error", "-i", options.inputPath];
 
-  if (options.fadeOutSeconds > 0 && options.targetSeconds > options.fadeOutSeconds) {
-    const fadeStart = Math.round((options.targetSeconds - options.fadeOutSeconds) * 100) / 100;
-    args.push("-af", `afade=t=out:st=${fadeStart}:d=${options.fadeOutSeconds}`);
+  if (options.targetSeconds !== undefined && options.targetSeconds > 0) {
+    args.push("-t", String(options.targetSeconds));
+  }
+
+  const filters: string[] = [];
+  if (options.targetLufs !== undefined) {
+    filters.push(`loudnorm=I=${options.targetLufs}:TP=-1.5:LRA=11`);
+  }
+
+  const fadeOut = options.fadeOutSeconds ?? 0;
+  if (options.targetSeconds !== undefined && fadeOut > 0 && options.targetSeconds > fadeOut) {
+    const fadeStart = Math.round((options.targetSeconds - fadeOut) * 100) / 100;
+    filters.push(`afade=t=out:st=${fadeStart}:d=${fadeOut}`);
+  }
+
+  if (filters.length > 0) {
+    args.push("-af", filters.join(","));
+  }
+
+  // loudnorm 内部会上采样至 192kHz 做峰值检测，显式锁定标准视频采样率 48kHz 防止 WAV 体积暴涨
+  if (options.targetLufs !== undefined) {
+    args.push("-ar", "48000");
   }
 
   args.push(options.outputPath);
@@ -255,23 +345,37 @@ export function buildFfmpegFitArgs(options: {
 }
 
 /**
- * 异步使用本机 ffmpeg 将已落盘的音频裁剪至目标秒数并附加平滑末尾淡出（不阻塞 MCP 事件循环）。
+ * 异步使用本机 ffmpeg 对已落盘音频执行时长裁剪（含末尾淡出）和/或响度规范化（不阻塞 MCP 事件循环）。
  * 先输出到同目录临时文件再原子替换，失败时清理临时文件并完整保留原音频。
- * 若已知原曲时长且不长于目标时长，则不强行改写时长，避免把短音频误报为更长时长。
+ * 结合本机 ffprobe 自动读取真实时长，避免短于目标时长的音频被误报或误裁。
  */
 export async function fitAudioDurationWithFfmpeg(options: {
   audioPath: string;
-  targetSeconds: number;
+  targetSeconds?: number;
+  targetLufs?: number;
   sourceDurationSeconds?: number;
   fadeOutSeconds?: number;
   ffmpegPath?: string;
 }): Promise<{
-  targetSeconds: number;
+  targetSeconds?: number;
+  targetLufs?: number;
   fittedDurationSeconds?: number;
   fadeOutSeconds: number;
   bytesWritten: number;
 }> {
-  if (!Number.isFinite(options.targetSeconds) || options.targetSeconds <= 0) {
+  if (options.targetSeconds === undefined && options.targetLufs === undefined) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "Audio post-processing requires targetSeconds or targetLufs.",
+      charged: "no",
+      next_action: "Pass --fit-duration with --duration or specify --target-lufs."
+    });
+  }
+
+  if (
+    options.targetSeconds !== undefined &&
+    (!Number.isFinite(options.targetSeconds) || options.targetSeconds <= 0)
+  ) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",
       message: `Invalid fit-duration target (${String(options.targetSeconds)}s); must be a positive number.`,
@@ -280,38 +384,54 @@ export async function fitAudioDurationWithFfmpeg(options: {
     });
   }
 
+  if (options.targetLufs !== undefined) {
+    validateTargetLufs(options.targetLufs);
+  }
+
   const resolvedAudioPath = path.resolve(options.audioPath);
   if (!fs.existsSync(resolvedAudioPath)) {
     throw new FlowMusicError({
       code: "TASK_FAILED",
-      message: `Cannot fit duration because audio file does not exist: ${resolvedAudioPath}`,
+      message: `Cannot post-process because audio file does not exist: ${resolvedAudioPath}`,
       charged: "no",
       next_action: "Verify the audio file path and retry."
     });
   }
 
-  // 已知原曲已不长于目标时长时无需裁剪，原样保留文件与真实时长
-  if (
-    options.sourceDurationSeconds !== undefined &&
-    Number.isFinite(options.sourceDurationSeconds) &&
-    options.sourceDurationSeconds > 0 &&
-    options.sourceDurationSeconds <= options.targetSeconds
-  ) {
+  // 若调用方未提供原曲时长，尽力用 ffprobe 探测真实时长以精准决策是否需要裁剪
+  let knownSourceDuration = options.sourceDurationSeconds;
+  if (knownSourceDuration === undefined) {
+    knownSourceDuration = await probeAudioDurationSeconds(resolvedAudioPath, options.ffmpegPath);
+  }
+
+  const alreadyShortEnough =
+    options.targetSeconds !== undefined &&
+    knownSourceDuration !== undefined &&
+    Number.isFinite(knownSourceDuration) &&
+    knownSourceDuration > 0 &&
+    knownSourceDuration <= options.targetSeconds;
+
+  // 原曲已不长于目标时长且未要求响度规范化时，直接保留原文件与真实时长
+  if (alreadyShortEnough && options.targetLufs === undefined) {
     const stat = fs.statSync(resolvedAudioPath);
     return {
       targetSeconds: options.targetSeconds,
-      fittedDurationSeconds: options.sourceDurationSeconds,
+      fittedDurationSeconds: knownSourceDuration,
       fadeOutSeconds: 0,
       bytesWritten: stat.size
     };
   }
 
   const ffmpegBin = assertFfmpegAvailable(options.ffmpegPath);
+  const effectiveTargetSeconds = alreadyShortEnough ? undefined : options.targetSeconds;
+
   let fadeOutSeconds = 0;
-  if (options.fadeOutSeconds !== undefined) {
-    fadeOutSeconds = Math.max(0, options.fadeOutSeconds);
-  } else if (options.targetSeconds > 2) {
-    fadeOutSeconds = Math.min(1.5, Math.round(options.targetSeconds * 0.2 * 100) / 100);
+  if (effectiveTargetSeconds !== undefined) {
+    if (options.fadeOutSeconds !== undefined) {
+      fadeOutSeconds = Math.max(0, options.fadeOutSeconds);
+    } else if (effectiveTargetSeconds > 2) {
+      fadeOutSeconds = Math.min(1.5, Math.round(effectiveTargetSeconds * 0.2 * 100) / 100);
+    }
   }
 
   const parsed = path.parse(resolvedAudioPath);
@@ -319,8 +439,9 @@ export async function fitAudioDurationWithFfmpeg(options: {
   const args = buildFfmpegFitArgs({
     inputPath: resolvedAudioPath,
     outputPath: tempPath,
-    targetSeconds: options.targetSeconds,
-    fadeOutSeconds
+    targetSeconds: effectiveTargetSeconds,
+    fadeOutSeconds,
+    targetLufs: options.targetLufs
   });
 
   try {
@@ -331,17 +452,23 @@ export async function fitAudioDurationWithFfmpeg(options: {
     fs.renameSync(tempPath, resolvedAudioPath);
     const stat = fs.statSync(resolvedAudioPath);
 
-    let fittedDurationSeconds: number | undefined;
-    if (
-      options.sourceDurationSeconds !== undefined &&
-      Number.isFinite(options.sourceDurationSeconds) &&
-      options.sourceDurationSeconds > options.targetSeconds
-    ) {
-      fittedDurationSeconds = options.targetSeconds;
+    // 优先用 ffprobe 读出处理后的真实时长；不可用时仅在确知缩短时回填目标值
+    let fittedDurationSeconds = await probeAudioDurationSeconds(resolvedAudioPath, ffmpegBin);
+    if (fittedDurationSeconds === undefined) {
+      if (
+        effectiveTargetSeconds !== undefined &&
+        knownSourceDuration !== undefined &&
+        knownSourceDuration > effectiveTargetSeconds
+      ) {
+        fittedDurationSeconds = effectiveTargetSeconds;
+      } else if (knownSourceDuration !== undefined) {
+        fittedDurationSeconds = knownSourceDuration;
+      }
     }
 
     return {
       targetSeconds: options.targetSeconds,
+      targetLufs: options.targetLufs,
       fittedDurationSeconds,
       fadeOutSeconds,
       bytesWritten: stat.size
@@ -352,12 +479,12 @@ export async function fitAudioDurationWithFfmpeg(options: {
         fs.unlinkSync(tempPath);
       }
     } catch {
-      // 清理临时文件失败不应掩盖原始裁剪错误
+      // 清理临时文件失败不应掩盖原始处理错误
     }
     const detail = err instanceof Error ? err.message : String(err);
     throw new FlowMusicError({
       code: "TASK_FAILED",
-      message: `ffmpeg failed while trimming "${resolvedAudioPath}" to ${options.targetSeconds}s: ${detail}`,
+      message: `ffmpeg audio post-processing failed for "${resolvedAudioPath}": ${detail}`,
       charged: "no",
       next_action: `Original audio was preserved at "${resolvedAudioPath}". Check ffmpeg installation and retry.`,
       cause: err

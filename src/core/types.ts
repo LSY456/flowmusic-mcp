@@ -57,6 +57,8 @@ export interface GenerateMusicRequest {
   durationSeconds?: number;
   /** 是否在下载后使用本机 ffmpeg 将音轨裁剪并淡出至 durationSeconds */
   fitDuration?: boolean;
+  /** 可选：使用本机 ffmpeg loudnorm 将音轨响度规范至目标 LUFS（-40 到 -5，人声配乐推荐 -20） */
+  targetLufs?: number;
   /** 串行生成的变体数量（默认 1，范围 1..5），总预估积分受 BudgetGuard 统一拦截 */
   variants?: number;
   /** 仅执行参数、沙箱、预算与 ffmpeg 预检，不启动浏览器且不消耗积分 */
@@ -80,6 +82,7 @@ export interface GenerateDryRunResult {
   instrumental: boolean;
   durationSeconds?: number;
   fitDuration: boolean;
+  targetLufs?: number;
   ffmpegPath?: string;
   outputPath?: string;
   outputDir?: string;
@@ -113,6 +116,8 @@ export interface DownloadTrackRequest {
   format?: AudioFormat;
   /** 可选：下载完成后使用本机 ffmpeg 裁剪并淡出至指定秒数 */
   fitDurationSeconds?: number;
+  /** 可选：下载完成后使用本机 ffmpeg loudnorm 规范至目标响度（-40 到 -5 LUFS） */
+  targetLufs?: number;
 }
 
 export interface DownloadTrackResult {

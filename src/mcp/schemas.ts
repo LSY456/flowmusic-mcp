@@ -55,6 +55,12 @@ export const GenerateMusicInputShape = {
     .boolean()
     .optional()
     .describe("Trim and fade out downloaded audio to exact durationSeconds using local ffmpeg"),
+  targetLufs: z
+    .number()
+    .min(-40)
+    .max(-5)
+    .optional()
+    .describe("Optional: normalize audio loudness to target LUFS (-40..-5, e.g. -20 for voiceover-friendly BGM)"),
   variants: z
     .number()
     .int()
@@ -94,7 +100,13 @@ export const DownloadTrackInputShape = {
     .min(1)
     .max(600)
     .optional()
-    .describe("Optional: trim and fade out the downloaded audio to exact seconds using local ffmpeg")
+    .describe("Optional: trim and fade out the downloaded audio to exact seconds using local ffmpeg"),
+  targetLufs: z
+    .number()
+    .min(-40)
+    .max(-5)
+    .optional()
+    .describe("Optional: normalize downloaded audio loudness to target LUFS (-40..-5, e.g. -20 for voiceover BGM)")
 };
 
 export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape).transform((val) => ({
