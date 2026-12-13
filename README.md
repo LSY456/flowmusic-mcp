@@ -38,7 +38,13 @@ npm run build
 
 ```bash
 npx flowmusic doctor
+
+# 零积分金丝雀探测：只读核对 Flow Music / Gemini 的接口形状与页面锚点（不提交生成）
+npx flowmusic doctor --deep
+npx flowmusic doctor --deep --provider gemini-music --json
 ```
+
+`--deep` 的结果为 `PASS`（正常）、`DRIFT`（站点改版，接口或页面元素已变化）、`AUTH_REQUIRED`（登录过期）、`NETWORK_ERROR`（代理或网络不可达）、`ERROR`（其他异常），非 `PASS` 时进程退出码为 1。
 
 ### 2. 登录持久化浏览器 Profile
 

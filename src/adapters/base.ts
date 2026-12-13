@@ -9,6 +9,7 @@ import type {
   GenerateMusicResult,
   ProviderDescriptor,
   ProviderId,
+  ProviderHealthReport,
   TrackSummary
 } from "../core/types.js";
 
@@ -46,6 +47,12 @@ export interface MusicProviderAdapter {
    * 下载已生成音轨到本地路径（不触发新扣费）。
    */
   download(page: Page, request: DownloadTrackRequest): Promise<DownloadTrackResult>;
+
+  /**
+   * 零积分金丝雀探测：只读核对已验证的接口形状 / 页面锚点是否仍然存在，
+   * 用于在用户花积分前发现站点改版（绝不提交生成请求）。
+   */
+  healthCheck?(page: Page): Promise<ProviderHealthReport>;
 }
 
 export class ProviderRegistry {

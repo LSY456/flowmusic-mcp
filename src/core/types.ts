@@ -106,6 +106,21 @@ export interface AuthSessionStatus {
   detail: string;
 }
 
+/** 零积分金丝雀探测的结论：DRIFT 表示已验证的接口 / 页面锚点已变化 */
+export type ProviderHealthStatus = "PASS" | "DRIFT" | "AUTH_REQUIRED" | "NETWORK_ERROR" | "ERROR";
+
+export interface ProviderHealthCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface ProviderHealthReport {
+  provider: ProviderId;
+  status: ProviderHealthStatus;
+  checks: ProviderHealthCheck[];
+}
+
 export type QueueTaskState = "queued" | "running" | "succeeded" | "failed";
 
 export interface QueueTaskRecord {

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Page, Request } from "playwright-core";
-import { FlowMusicError, type ChargedStatus } from "../core/errors.js";
+import { buildHttpFailureError, FlowMusicError, isFlowMusicError, isNetworkErrorMessage, type ChargedStatus } from "../core/errors.js";
 import {
   applyBgmPreset,
   buildGflowAudioHandoff,
@@ -18,6 +18,8 @@ import type {
   GenerateMusicRequest,
   GenerateMusicResult,
   ProviderDescriptor,
+  ProviderHealthCheck,
+  ProviderHealthReport,
   TrackSummary
 } from "../core/types.js";
 import type { MusicProviderAdapter } from "./base.js";
@@ -474,6 +476,86 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
     return this.fetchCreditsWithHeader(page, authHeader);
   }
 
+  /**
+   * 零积分金丝雀：只做 GET 请求，核对已实机验证的接口形状。
+   * 任一检查失败即判定 DRIFT；网络类异常向上抛出，由调用方归类为 NETWORK_ERROR。
+   */
+  async healthCheck(page: Page): Promise<ProviderHealthReport> {
+    const auth = await this.checkAuth(page);
+    const checks: ProviderHealthCheck[] = [{ name: "auth.session", ok: auth.authenticated, detail: auth.detail }];
+    if (!auth.authenticated) {
+      return { provider: "flowmusic", status: "AUTH_REQUIRED", checks };
+    }
+
+    const authHeader = await resolveInMemoryAuthHeader(page);
+    const headers = buildApiHeaders(authHeader);
+    const request = page.context().request;
+
+    // 1. 积分接口：必须返回 data.credits_remaining 数字
+    try {
+      const credits = await this.fetchCreditsWithHeader(page, authHeader);
+      if (credits.creditsRemaining === null) {
+        checks.push({ name: "billing.credits", ok: false, detail: "Response has no numeric data.credits_remaining." });
+      } else {
+        checks.push({ name: "billing.credits", ok: true, detail: `credits_remaining=${credits.creditsRemaining}` });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!isFlowMusicError(error) && isNetworkErrorMessage(message)) {
+        throw error;
+      }
+      checks.push({ name: "billing.credits", ok: false, detail: message });
+    }
+
+    // 2. 历史接口：必须返回数组或 { clips: [] }
+    let firstClipId: string | undefined;
+    const historyRes = await request.get(`${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.authUserClips(1, 0)}`, {
+      headers,
+      timeout: 20_000
+    });
+    if (!historyRes.ok()) {
+      checks.push({ name: "clips.history", ok: false, detail: `HTTP ${historyRes.status()}` });
+    } else {
+      const body = (await historyRes.json().catch(() => null)) as unknown;
+      let clips: unknown[] | null = null;
+      if (Array.isArray(body)) {
+        clips = body;
+      } else if (body && typeof body === "object" && Array.isArray((body as Record<string, unknown>).clips)) {
+        clips = (body as Record<string, unknown>).clips as unknown[];
+      }
+
+      if (clips === null) {
+        checks.push({ name: "clips.history", ok: false, detail: "Response is neither an array nor { clips: [] }." });
+      } else {
+        checks.push({ name: "clips.history", ok: true, detail: `clips returned=${clips.length}` });
+        const firstClip = clips[0] as Record<string, unknown> | undefined;
+        if (firstClip && typeof firstClip.id === "string") {
+          firstClipId = firstClip.id;
+        }
+      }
+    }
+
+    // 3. 下载接口：用已有音轨发送 Range: bytes=0-0，不产生新扣费
+    if (firstClipId === undefined || !SAFE_CLIP_ID_RE.test(firstClipId)) {
+      checks.push({ name: "download.audio", ok: true, detail: "Skipped: account has no existing track to probe." });
+    } else {
+      const downloadRes = await request.get(
+        `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.downloadAudio(firstClipId, "mp3")}`,
+        { headers: { ...headers, range: "bytes=0-0" }, timeout: 30_000 }
+      );
+      const contentType = downloadRes.headers()["content-type"] ?? "";
+      const audioLike = /^(audio\/|application\/octet-stream)/i.test(contentType);
+      checks.push({
+        name: "download.audio",
+        ok: downloadRes.ok() && audioLike,
+        detail: `HTTP ${downloadRes.status()}, content-type=${contentType || "(none)"}`
+      });
+    }
+
+    const allOk = checks.every((check) => check.ok);
+    return { provider: "flowmusic", status: allOk ? "PASS" : "DRIFT", checks };
+  }
+
   async listTracks(
     page: Page,
     options: { limit?: number; offset?: number } = {}
@@ -496,11 +578,12 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       });
     }
     if (!res.ok()) {
-      throw new FlowMusicError({
-        code: "TASK_FAILED",
-        message: `Failed to list Flow Music tracks (HTTP ${res.status()}).`,
+      throw buildHttpFailureError({
+        status: res.status(),
+        what: "Failed to list Flow Music tracks",
         charged: "no",
-        next_action: "Verify proxy connectivity with `flowmusic doctor` and retry."
+        loginCommand: "flowmusic auth login --provider flowmusic",
+        fallbackNextAction: "Verify proxy connectivity with `flowmusic doctor` and retry."
       });
     }
 
@@ -585,6 +668,16 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
     const headers = buildApiHeaders(authHeader);
     const creditsBefore = await this.safeReadCreditsRemaining(page, authHeader);
 
+    // 余额已明确为 0 时直接拦截，避免提交必然被服务端拒绝的生成请求。
+    if (creditsBefore !== null && creditsBefore <= 0) {
+      throw new FlowMusicError({
+        code: "INSUFFICIENT_CREDITS",
+        message: "Flow Music credit balance is 0; generation was not submitted.",
+        charged: "no",
+        next_action: "Top up or wait for your Flow Music credits to refresh, then retry."
+      });
+    }
+
     // 1. 发起 audio__create_song 工具调用
     const { payload } = buildCreateSongToolCallPayload(request);
     const toolCallUrl = `${FLOW_MUSIC_BASE_URL}${FLOW_MUSIC_ENDPOINTS.producerToolCall}`;
@@ -603,12 +696,14 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       });
     }
 
-    if (submitRes.status() === 429) {
-      throw new FlowMusicError({
-        code: "TASK_FAILED",
-        message: "Flow Music rate-limited the generation request (HTTP 429).",
+    const submitStatus = submitRes.status();
+    if (submitStatus === 404 || submitStatus === 410 || submitStatus === 429) {
+      throw buildHttpFailureError({
+        status: submitStatus,
+        what: "Flow Music rejected the generation request",
         charged: "no",
-        next_action: "Wait a moment and retry manually."
+        loginCommand: "flowmusic auth login --provider flowmusic",
+        fallbackNextAction: "Inspect the prompt/parameters and retry manually."
       });
     }
 
@@ -853,11 +948,12 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
       });
     }
     if (!res.ok()) {
-      throw new FlowMusicError({
-        code: "TASK_FAILED",
-        message: `Failed to fetch Flow Music credits (HTTP ${res.status()}).`,
+      throw buildHttpFailureError({
+        status: res.status(),
+        what: "Failed to fetch Flow Music credits",
         charged: "no",
-        next_action: "Verify proxy connectivity with `flowmusic doctor` and retry."
+        loginCommand: "flowmusic auth login --provider flowmusic",
+        fallbackNextAction: "Verify proxy connectivity with `flowmusic doctor` and retry."
       });
     }
 
