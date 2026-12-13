@@ -2,7 +2,7 @@ import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
 import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK, resolveRuntimeConfig } from "../config/env.js";
 import { BudgetGuard } from "../core/budget.js";
-import { runTrackedGeneration } from "../core/ledger.js";
+import { buildGenerateDryRunReport, runTrackedGenerationBatch } from "../core/ledger.js";
 import { SerialTaskQueue } from "../core/queue.js";
 import type { AudioFormat, BgmPresetId, GenerateMusicRequest, ProviderId } from "../core/types.js";
 import { createDefaultRegistry } from "../mcp/server.js";
@@ -13,6 +13,9 @@ export async function runGenerateCommand(options: {
   title?: string;
   bgmPreset?: BgmPresetId;
   duration?: number;
+  fitDuration?: boolean;
+  variants?: number;
+  dryRun?: boolean;
   instrumental?: boolean;
   out?: string;
   outDir?: string;
@@ -41,6 +44,9 @@ export async function runGenerateCommand(options: {
     title: options.title,
     bgmPreset: options.bgmPreset,
     durationSeconds: options.duration,
+    fitDuration: options.fitDuration,
+    variants: options.variants,
+    dryRun: options.dryRun,
     instrumental: options.instrumental,
     outputPath: options.out,
     outputDir: options.outDir,
@@ -48,16 +54,28 @@ export async function runGenerateCommand(options: {
     estimatedCredits
   };
 
-  const result = await runTrackedGeneration({
+  if (options.dryRun) {
+    const preview = buildGenerateDryRunReport({
+      allowedOutputDir: config.allowedOutputDir,
+      budget,
+      request,
+      estimatedCredits,
+      operationLabel: `cli_generate:${options.provider}`
+    });
+    process.stdout.write(`${JSON.stringify(preview, null, 2)}\n`);
+    return;
+  }
+
+  const result = await runTrackedGenerationBatch({
     ledgerPath: config.jobsLedgerPath,
     allowedOutputDir: config.allowedOutputDir,
     budget,
     request,
     estimatedCredits,
     operationLabel: `cli_generate:${options.provider}`,
-    execute: () =>
+    executeVariant: (variantRequest, variantIndex) =>
       queue.enqueue({
-        label: `generate:${options.provider}`,
+        label: `generate:${options.provider}:v${variantIndex}`,
         billed: true,
         run: async () => {
           const session = await launchPersistentBrowser({
@@ -69,7 +87,7 @@ export async function runGenerateCommand(options: {
           });
           try {
             const page = await resolveWorkingPage(session);
-            return await adapter.generate(page, request);
+            return await adapter.generate(page, variantRequest);
           } finally {
             await session.close().catch(() => {});
           }

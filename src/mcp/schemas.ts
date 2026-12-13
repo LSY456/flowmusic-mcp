@@ -36,6 +36,21 @@ export const GenerateMusicInputShape = {
   title: z.string().min(1).max(120).optional().describe("Optional track title"),
   bgmPreset: BgmPresetSchema.optional().describe("Optional video BGM preset: vlog, cinematic, upbeat, or ambient"),
   durationSeconds: z.number().int().min(5).max(300).optional().describe("Target track duration in seconds"),
+  fitDuration: z
+    .boolean()
+    .optional()
+    .describe("Trim and fade out downloaded audio to exact durationSeconds using local ffmpeg"),
+  variants: z
+    .number()
+    .int()
+    .min(1)
+    .max(5)
+    .optional()
+    .describe("Number of sequential variants to generate (1..5); total estimated credits are checked up front"),
+  dryRun: z
+    .boolean()
+    .optional()
+    .describe("Validate options, output sandbox, budget, and ffmpeg without launching browser or spending credits"),
   instrumental: z.boolean().optional().describe("Whether to request instrumental-only output"),
   outputDir: z
     .string()
@@ -57,7 +72,14 @@ export const DownloadTrackInputShape = {
   provider: ProviderIdSchema.default("flowmusic").describe("Target music provider"),
   trackId: z.string().min(1).describe("Track identifier returned by a previous generation"),
   outputPath: z.string().min(1).describe("Destination local file path for the downloaded audio"),
-  format: AudioFormatSchema.optional().describe("Audio format: mp3 (default) or wav")
+  format: AudioFormatSchema.optional().describe("Audio format: mp3 (default) or wav"),
+  fitDurationSeconds: z
+    .number()
+    .int()
+    .min(1)
+    .max(600)
+    .optional()
+    .describe("Optional: trim and fade out the downloaded audio to exact seconds using local ffmpeg")
 };
 
 export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape);

@@ -55,12 +55,35 @@ export interface GenerateMusicRequest {
   title?: string;
   bgmPreset?: BgmPresetId;
   durationSeconds?: number;
+  /** 是否在下载后使用本机 ffmpeg 将音轨裁剪并淡出至 durationSeconds */
+  fitDuration?: boolean;
+  /** 串行生成的变体数量（默认 1，范围 1..5），总预估积分受 BudgetGuard 统一拦截 */
+  variants?: number;
+  /** 仅执行参数、沙箱、预算与 ffmpeg 预检，不启动浏览器且不消耗积分 */
+  dryRun?: boolean;
   instrumental?: boolean;
   outputDir?: string;
   outputPath?: string;
   format?: AudioFormat;
   estimatedCredits?: number;
   pollTimeoutMs?: number;
+}
+
+export interface GenerateDryRunResult {
+  dryRun: true;
+  provider: ProviderId;
+  variants: number;
+  estimatedCreditsPerTrack: number;
+  totalEstimatedCredits: number;
+  maxCredits: number;
+  preparedPrompt: string;
+  instrumental: boolean;
+  durationSeconds?: number;
+  fitDuration: boolean;
+  ffmpegPath?: string;
+  outputPath?: string;
+  outputDir?: string;
+  format: AudioFormat;
 }
 
 export interface GeneratedTrack {
@@ -88,6 +111,8 @@ export interface DownloadTrackRequest {
   trackId: string;
   outputPath: string;
   format?: AudioFormat;
+  /** 可选：下载完成后使用本机 ffmpeg 裁剪并淡出至指定秒数 */
+  fitDurationSeconds?: number;
 }
 
 export interface DownloadTrackResult {

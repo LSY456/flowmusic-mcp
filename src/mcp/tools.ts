@@ -5,8 +5,16 @@ import type { BrowserSessionPool } from "../browser/session-pool.js";
 import type { RuntimeConfig } from "../config/env.js";
 import type { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError, isFlowMusicError, toFlowMusicError } from "../core/errors.js";
-import { executeLedgerRecovery, runTrackedGeneration } from "../core/ledger.js";
-import { validateAudioOutputPath } from "../core/media.js";
+import {
+  buildGenerateDryRunReport,
+  executeLedgerRecovery,
+  runTrackedGenerationBatch
+} from "../core/ledger.js";
+import {
+  assertFfmpegAvailable,
+  fitAudioDurationWithFfmpeg,
+  validateAudioOutputPath
+} from "../core/media.js";
 import type { SerialTaskQueue } from "../core/queue.js";
 import {
   CreditsInputShape,
@@ -283,12 +291,27 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       async (args) => {
         try {
           validateAudioOutputPath(args.outputPath, deps.config.allowedOutputDir);
+          let ffmpegPath: string | undefined;
+          if (args.fitDurationSeconds !== undefined) {
+            ffmpegPath = assertFfmpegAvailable();
+          }
           const adapter = deps.registry.get(args.provider);
           const result = await deps.queue.enqueue({
             label: `download:${args.provider}:${args.trackId}`,
             billed: false,
             run: async () => deps.sessionPool.withPage((page) => adapter.download(page, args))
           });
+          if (args.fitDurationSeconds !== undefined) {
+            const fitted = fitAudioDurationWithFfmpeg({
+              audioPath: result.outputPath,
+              targetSeconds: args.fitDurationSeconds,
+              ffmpegPath
+            });
+            result.bytesWritten = fitted.bytesWritten;
+            if (result.gflowAudio) {
+              result.gflowAudio.durationSeconds = fitted.targetSeconds;
+            }
+          }
           return formatJsonResult({ ok: true, result });
         } catch (err) {
           return formatToolError(err, "no");
@@ -307,18 +330,29 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       async (args) => {
         try {
           const adapter = deps.registry.get(args.provider);
-          const result = await runTrackedGeneration({
+          if (args.dryRun) {
+            const preview = buildGenerateDryRunReport({
+              allowedOutputDir: deps.config.allowedOutputDir,
+              budget: deps.budget,
+              request: args,
+              estimatedCredits: args.estimatedCredits,
+              operationLabel: `flowmusic_generate:${args.provider}`
+            });
+            return formatJsonResult({ ok: true, result: preview });
+          }
+
+          const result = await runTrackedGenerationBatch({
             ledgerPath: deps.config.jobsLedgerPath,
             allowedOutputDir: deps.config.allowedOutputDir,
             budget: deps.budget,
             request: args,
             estimatedCredits: args.estimatedCredits,
             operationLabel: `flowmusic_generate:${args.provider}`,
-            execute: () =>
+            executeVariant: (variantRequest, variantIndex) =>
               deps.queue.enqueue({
-                label: `generate:${args.provider}`,
+                label: `generate:${args.provider}:v${variantIndex}`,
                 billed: true,
-                run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, args))
+                run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
               })
           });
           return formatJsonResult({ ok: true, result });
