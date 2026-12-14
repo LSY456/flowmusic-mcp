@@ -5,11 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-14
+
 ### Fixed
 - Wait for Gemini's lazily mounted `Upload & tools` button (up to 8s) and tools menu items (up to 4s) in both `healthCheck()` and `generate()`, and abort with `SITE_DRIFT` (`charged: "no"`) if `Create music` cannot be selected instead of sending a plain chat prompt.
 
 ### Changed
-- Published formal bilingual documentation: English [`README.md`](./README.md) and Simplified Chinese [`README.zh-CN.md`](./README.zh-CN.md) (both shipped in the release tarball).
+- Published formal bilingual documentation: English [`README.md`](./README.md) and Simplified Chinese [`README.zh-CN.md`](./README.zh-CN.md) (both shipped in the release tarball), including Live Showcase media links, FFmpeg `>= 5.0` (verified `7.x`) alignment, and no-FFmpeg fallback instructions.
 
 ## [0.3.0] - 2026-12-13
 
