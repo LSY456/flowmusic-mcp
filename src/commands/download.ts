@@ -9,6 +9,7 @@ import {
   validateTargetLufs
 } from "../core/media.js";
 import type { AudioFormat, ProviderId } from "../core/types.js";
+import { probeVideoMetadata } from "../core/video.js";
 import { createDefaultRegistry } from "../mcp/server.js";
 
 export async function runDownloadCommand(options: {
@@ -17,6 +18,9 @@ export async function runDownloadCommand(options: {
   out: string;
   format?: AudioFormat;
   fitDuration?: number;
+  matchVideo?: string;
+  seamlessLoop?: boolean;
+  loopCrossfade?: boolean;
   targetLufs?: number;
   headed?: boolean;
   userDataDir?: string;
@@ -28,8 +32,18 @@ export async function runDownloadCommand(options: {
     validateTargetLufs(options.targetLufs);
   }
 
+  let resolvedFitDuration = options.fitDuration;
+  if (options.matchVideo) {
+    const videoMeta = await probeVideoMetadata(options.matchVideo);
+    resolvedFitDuration = videoMeta.durationSeconds;
+  }
+
   let ffmpegPath: string | undefined;
-  const needsPostProcess = options.fitDuration !== undefined || options.targetLufs !== undefined;
+  const needsPostProcess =
+    resolvedFitDuration !== undefined ||
+    Boolean(options.seamlessLoop) ||
+    Boolean(options.loopCrossfade) ||
+    options.targetLufs !== undefined;
   if (needsPostProcess) {
     ffmpegPath = assertFfmpegAvailable();
   }
@@ -57,8 +71,10 @@ export async function runDownloadCommand(options: {
     if (needsPostProcess) {
       const fitted = await fitAudioDurationWithFfmpeg({
         audioPath: result.outputPath,
-        targetSeconds: options.fitDuration,
+        targetSeconds: resolvedFitDuration,
         targetLufs: options.targetLufs,
+        seamlessLoop: options.seamlessLoop,
+        loopCrossfade: options.loopCrossfade,
         sourceDurationSeconds: result.gflowAudio?.durationSeconds,
         ffmpegPath
       });

@@ -57,6 +57,12 @@ export interface GenerateMusicRequest {
   durationSeconds?: number;
   /** 是否在下载后使用本机 ffmpeg 将音轨裁剪并淡出至 durationSeconds */
   fitDuration?: boolean;
+  /** 可选：读取本地视频文件真实时长并自动作为目标时长对齐（配合本机 ffprobe/ffmpeg） */
+  matchVideoPath?: string;
+  /** 可选：启用首尾交叉淡化无缝循环（专为动态壁纸与 3D 摇摆动图消除循环接缝） */
+  seamlessLoop?: boolean;
+  /** 可选：当原曲短于目标时长时，通过交叉淡化循环平滑延展至目标时长 */
+  loopCrossfade?: boolean;
   /** 可选：使用本机 ffmpeg loudnorm 将音轨响度规范至目标 LUFS（-40 到 -5，人声配乐推荐 -20） */
   targetLufs?: number;
   /** 串行生成的变体数量（默认 1，范围 1..5），总预估积分受 BudgetGuard 统一拦截 */
@@ -82,6 +88,9 @@ export interface GenerateDryRunResult {
   instrumental: boolean;
   durationSeconds?: number;
   fitDuration: boolean;
+  matchVideoPath?: string;
+  seamlessLoop?: boolean;
+  loopCrossfade?: boolean;
   targetLufs?: number;
   ffmpegPath?: string;
   outputPath?: string;
@@ -116,6 +125,12 @@ export interface DownloadTrackRequest {
   format?: AudioFormat;
   /** 可选：下载完成后使用本机 ffmpeg 裁剪并淡出至指定秒数 */
   fitDurationSeconds?: number;
+  /** 可选：自动读取本地视频真实时长并裁剪对齐 */
+  matchVideoPath?: string;
+  /** 可选：启用首尾交叉淡化无缝循环 */
+  seamlessLoop?: boolean;
+  /** 可选：原曲短于目标时长时通过交叉淡化循环延展 */
+  loopCrossfade?: boolean;
   /** 可选：下载完成后使用本机 ffmpeg loudnorm 规范至目标响度（-40 到 -5 LUFS） */
   targetLufs?: number;
 }

@@ -27,9 +27,10 @@ import type { MusicProviderAdapter } from "./base.js";
 export const GEMINI_MUSIC_BASE_URL = "https://gemini.google.com/music";
 export const GEMINI_APP_BASE_URL = "https://gemini.google.com/app";
 
-/** 经实机 DOM 核实的 Gemini Web 关键选择器 */
+/** 经实机 DOM 核实的 Gemini Web 关键选择器（含多候选兜底，抵御 @Google Flow 更新带来的 UI 漂移） */
 const PROMPT_TEXTBOX_SELECTOR = 'div[role="textbox"][contenteditable="true"]';
-const TOOLS_BUTTON_SELECTOR = 'button[aria-label="Upload & tools"]';
+const TOOLS_BUTTON_SELECTOR =
+  'button[aria-label="Upload & tools"], button[aria-label*="tools" i], button[aria-label*="工具"]';
 const CREATE_MUSIC_MENU_SELECTOR = '[role="menuitemcheckbox"]';
 /** “Create music” 菜单项文案（含中文界面），生成流程与金丝雀探测共用 */
 const CREATE_MUSIC_LABEL_RE = /create music|创作音乐|音乐/i;

@@ -310,14 +310,18 @@ function validateGenerationPreconditions(options: {
     validateTargetLufs(options.request.targetLufs);
   }
 
-  const needsPostProcess = Boolean(options.request.fitDuration) || options.request.targetLufs !== undefined;
-  if (options.request.fitDuration) {
+  const needsPostProcess =
+    Boolean(options.request.fitDuration) ||
+    Boolean(options.request.seamlessLoop) ||
+    Boolean(options.request.loopCrossfade) ||
+    options.request.targetLufs !== undefined;
+  if (options.request.fitDuration || options.request.seamlessLoop || options.request.loopCrossfade) {
     if (!options.request.durationSeconds || options.request.durationSeconds <= 0) {
       throw new FlowMusicError({
         code: "INVALID_CONFIG",
-        message: "--fit-duration requires a positive --duration <seconds> target.",
+        message: "--fit-duration / --seamless-loop / --loop-crossfade requires a positive --duration <seconds> (or --match-video <mp4>) target.",
         charged: "no",
-        next_action: "Pass both --duration <seconds> and --fit-duration (for example --duration 30 --fit-duration)."
+        next_action: "Pass --duration <seconds> or --match-video <mp4> when using duration post-processing."
       });
     }
   }
@@ -378,6 +382,9 @@ export function buildGenerateDryRunReport(options: {
     instrumental: prepared.instrumental,
     durationSeconds: options.request.durationSeconds,
     fitDuration: Boolean(options.request.fitDuration),
+    ...(options.request.matchVideoPath ? { matchVideoPath: options.request.matchVideoPath } : {}),
+    ...(options.request.seamlessLoop ? { seamlessLoop: true } : {}),
+    ...(options.request.loopCrossfade ? { loopCrossfade: true } : {}),
     ...(options.request.targetLufs !== undefined ? { targetLufs: options.request.targetLufs } : {}),
     ...(resolvedFfmpegPath ? { ffmpegPath: resolvedFfmpegPath } : {}),
     ...(options.request.outputPath ? { outputPath: options.request.outputPath } : {}),
@@ -467,10 +474,15 @@ export async function runTrackedGenerationBatch(options: {
 
       const needsPostProcess =
         (Boolean(options.request.fitDuration) && Boolean(options.request.durationSeconds)) ||
+        (Boolean(options.request.seamlessLoop) && Boolean(options.request.durationSeconds)) ||
+        (Boolean(options.request.loopCrossfade) && Boolean(options.request.durationSeconds)) ||
         options.request.targetLufs !== undefined;
 
       if (needsPostProcess) {
-        const targetSeconds = options.request.fitDuration ? options.request.durationSeconds : undefined;
+        const targetSeconds =
+          options.request.fitDuration || options.request.seamlessLoop || options.request.loopCrossfade
+            ? options.request.durationSeconds
+            : undefined;
         for (const track of result.tracks) {
           if (!track.localPath) {
             continue;
@@ -480,6 +492,8 @@ export async function runTrackedGenerationBatch(options: {
               audioPath: track.localPath,
               targetSeconds,
               targetLufs: options.request.targetLufs,
+              seamlessLoop: options.request.seamlessLoop,
+              loopCrossfade: options.request.loopCrossfade,
               sourceDurationSeconds: track.durationSeconds,
               ffmpegPath: resolvedFfmpegPath
             });

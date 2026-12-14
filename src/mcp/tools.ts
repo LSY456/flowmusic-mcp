@@ -19,6 +19,7 @@ import {
   validateTargetLufs
 } from "../core/media.js";
 import type { SerialTaskQueue } from "../core/queue.js";
+import { mixAudioWithVideo, probeVideoMetadata } from "../core/video.js";
 import type { AsyncJobStore } from "./jobs.js";
 import {
   CreditsInputShape,
@@ -28,6 +29,7 @@ import {
   JobStatusInputShape,
   ListProvidersInputShape,
   ListTracksInputShape,
+  MixVideoAudioInputShape,
   QueueStatusInputShape,
   RecoverInputShape
 } from "./schemas.js";
@@ -58,6 +60,13 @@ const LOCAL_WRITE_ZERO_COST_ANNOTATIONS: ToolAnnotations = {
   destructiveHint: false,
   idempotentHint: true,
   openWorldHint: true
+};
+
+const LOCAL_ONLY_WRITE_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false
 };
 
 /** 消耗积分或触发外部生成的工具标记 destructiveHint: true，便于 MCP 客户端弹出二次确认 */
@@ -116,6 +125,12 @@ export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
     description: "Download an existing generated track to a local path without triggering a new billed generation.",
     spendsCredits: false,
     annotations: LOCAL_WRITE_ZERO_COST_ANNOTATIONS
+  },
+  {
+    name: "flowmusic_mix",
+    description: "Mix a local video with BGM (and optional voiceover) via local ffmpeg with optional replace-audio or sidechain ducking (zero credits).",
+    spendsCredits: false,
+    annotations: LOCAL_ONLY_WRITE_ANNOTATIONS
   },
   {
     name: "flowmusic_generate",
@@ -449,8 +464,17 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           if (args.targetLufs !== undefined) {
             validateTargetLufs(args.targetLufs);
           }
+          let resolvedFitDuration = args.fitDurationSeconds;
+          if (args.matchVideoPath) {
+            const videoMeta = await probeVideoMetadata(args.matchVideoPath);
+            resolvedFitDuration = videoMeta.durationSeconds;
+          }
           let ffmpegPath: string | undefined;
-          const needsPostProcess = args.fitDurationSeconds !== undefined || args.targetLufs !== undefined;
+          const needsPostProcess =
+            resolvedFitDuration !== undefined ||
+            Boolean(args.seamlessLoop) ||
+            Boolean(args.loopCrossfade) ||
+            args.targetLufs !== undefined;
           if (needsPostProcess) {
             ffmpegPath = assertFfmpegAvailable();
           }
@@ -463,8 +487,10 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           if (needsPostProcess) {
             const fitted = await fitAudioDurationWithFfmpeg({
               audioPath: result.outputPath,
-              targetSeconds: args.fitDurationSeconds,
+              targetSeconds: resolvedFitDuration,
               targetLufs: args.targetLufs,
+              seamlessLoop: args.seamlessLoop,
+              loopCrossfade: args.loopCrossfade,
               sourceDurationSeconds: result.gflowAudio?.durationSeconds,
               ffmpegPath
             });
@@ -478,6 +504,38 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               result.gflowAudio.durationSeconds = probed;
             }
           }
+          return formatJsonResult({ ok: true, result });
+        } catch (err) {
+          return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push(meta.name);
+  }
+
+  if (enabledNames.has("flowmusic_mix")) {
+    const meta = METADATA_BY_NAME.get("flowmusic_mix")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: MixVideoAudioInputShape,
+        annotations: meta.annotations
+      },
+      async (args) => {
+        try {
+          const result = await mixAudioWithVideo({
+            videoPath: args.videoPath,
+            bgmPath: args.bgmPath,
+            outputPath: args.outputPath,
+            voiceoverPath: args.voiceoverPath,
+            replaceAudio: args.replaceAudio,
+            duck: args.duck,
+            bgmVolume: args.bgmVolume,
+            clipVolume: args.clipVolume,
+            voiceoverVolume: args.voiceoverVolume,
+            allowedOutputDir: deps.config.allowedOutputDir
+          });
           return formatJsonResult({ ok: true, result });
         } catch (err) {
           return formatToolError(err, "no");
@@ -501,30 +559,35 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         try {
           const adapter = deps.registry.get(args.provider);
           const estimatedCredits = args.estimatedCredits ?? getDefaultEstimatedCredits(args.provider);
-          if (args.dryRun) {
+          let resolvedArgs = args;
+          if (args.matchVideoPath) {
+            const videoMeta = await probeVideoMetadata(args.matchVideoPath);
+            resolvedArgs = { ...args, durationSeconds: videoMeta.durationSeconds, fitDuration: true };
+          }
+          if (resolvedArgs.dryRun) {
             const preview = buildGenerateDryRunReport({
               allowedOutputDir: deps.config.allowedOutputDir,
               budget: deps.budget,
-              request: args,
+              request: resolvedArgs,
               estimatedCredits,
-              operationLabel: `flowmusic_generate:${args.provider}`
+              operationLabel: `flowmusic_generate:${resolvedArgs.provider}`
             });
             return formatJsonResult({ ok: true, result: preview });
           }
 
-          const totalVariants = args.variants ?? 1;
+          const totalVariants = resolvedArgs.variants ?? 1;
           await trySendProgress(
             extra,
             0,
             totalVariants,
-            `Starting ${args.provider} generation (${totalVariants} variant(s))...`
+            `Starting ${resolvedArgs.provider} generation (${totalVariants} variant(s))...`
           );
 
           const result = await runTrackedGenerationBatch({
             ledgerPath: deps.config.jobsLedgerPath,
             allowedOutputDir: deps.config.allowedOutputDir,
             budget: deps.budget,
-            request: args,
+            request: resolvedArgs,
             estimatedCredits,
             operationLabel: `flowmusic_generate:${args.provider}`,
             executeVariant: async (variantRequest, variantIndex) => {
@@ -570,22 +633,27 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         try {
           const adapter = deps.registry.get(args.provider);
           const estimatedCredits = args.estimatedCredits ?? getDefaultEstimatedCredits(args.provider);
+          let resolvedArgs = args;
+          if (args.matchVideoPath) {
+            const videoMeta = await probeVideoMetadata(args.matchVideoPath);
+            resolvedArgs = { ...args, durationSeconds: videoMeta.durationSeconds, fitDuration: true };
+          }
 
           // 同步完成所有前置校验（参数、沙箱、预算、ffmpeg），超限或非法时零扣费立即拦截
           const preview = buildGenerateDryRunReport({
             allowedOutputDir: deps.config.allowedOutputDir,
             budget: deps.budget,
-            request: args,
+            request: resolvedArgs,
             estimatedCredits,
-            operationLabel: `flowmusic_submit:${args.provider}`
+            operationLabel: `flowmusic_submit:${resolvedArgs.provider}`
           });
 
-          if (args.dryRun) {
+          if (resolvedArgs.dryRun) {
             return formatJsonResult({ ok: true, result: preview });
           }
 
           const job = deps.jobStore.createJob({
-            provider: args.provider,
+            provider: resolvedArgs.provider,
             variants: preview.variants,
             totalEstimatedCredits: preview.totalEstimatedCredits
           });
@@ -595,7 +663,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             ledgerPath: deps.config.jobsLedgerPath,
             allowedOutputDir: deps.config.allowedOutputDir,
             budget: deps.budget,
-            request: args,
+            request: resolvedArgs,
             estimatedCredits,
             operationLabel: `flowmusic_submit:${args.provider}`,
             jobId: job.jobId,

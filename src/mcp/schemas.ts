@@ -55,6 +55,19 @@ export const GenerateMusicInputShape = {
     .boolean()
     .optional()
     .describe("Trim and fade out downloaded audio to exact durationSeconds using local ffmpeg"),
+  matchVideoPath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional local video path: auto-probe its duration via ffprobe and enable fitDuration"),
+  seamlessLoop: z
+    .boolean()
+    .optional()
+    .describe("Create a tail-to-head crossfaded seamless loop (ideal for live wallpapers & 3D loops)"),
+  loopCrossfade: z
+    .boolean()
+    .optional()
+    .describe("Loop and crossfade shorter tracks to reach a longer target duration"),
   targetLufs: z
     .number()
     .min(-40)
@@ -101,12 +114,47 @@ export const DownloadTrackInputShape = {
     .max(600)
     .optional()
     .describe("Optional: trim and fade out the downloaded audio to exact seconds using local ffmpeg"),
+  matchVideoPath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional local video path: auto-probe its duration via ffprobe and fit audio to match"),
+  seamlessLoop: z
+    .boolean()
+    .optional()
+    .describe("Create a tail-to-head crossfaded seamless loop"),
+  loopCrossfade: z
+    .boolean()
+    .optional()
+    .describe("Loop shorter tracks to reach a longer target duration"),
   targetLufs: z
     .number()
     .min(-40)
     .max(-5)
     .optional()
     .describe("Optional: normalize downloaded audio loudness to target LUFS (-40..-5, e.g. -20 for voiceover BGM)")
+};
+
+export const MixVideoAudioInputShape = {
+  videoPath: z.string().min(1).describe("Input local video file path (.mp4/.mov/.mkv/.webm)"),
+  bgmPath: z.string().min(1).describe("Input BGM audio file path (.mp3/.wav/...)"),
+  outputPath: z.string().min(1).describe("Destination local video output path (.mp4/.mov/.mkv/.webm)"),
+  voiceoverPath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional voiceover audio track (triggers sidechain ducking on BGM)"),
+  replaceAudio: z
+    .boolean()
+    .optional()
+    .describe("Mute original video audio and replace it cleanly with BGM"),
+  duck: z
+    .boolean()
+    .optional()
+    .describe("Enable automatic sidechain ducking on BGM under voiceover or original audio (default true)"),
+  bgmVolume: z.number().nonnegative().max(4).optional().describe("BGM gain multiplier"),
+  clipVolume: z.number().nonnegative().max(4).optional().describe("Original video audio gain multiplier"),
+  voiceoverVolume: z.number().nonnegative().max(4).optional().describe("Voiceover audio gain multiplier")
 };
 
 export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape).transform((val) => ({
