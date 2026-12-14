@@ -13,6 +13,16 @@
 
 ---
 
+## 实机成片演示（Live Showcase）
+
+由 **Antigravity + `gflow-cli` + `flowmusic-mcp`** 端到端实机生成（`1280×720`、`24 fps`、`8.0s`、`48 kHz` AAC、`-16 LUFS` 纯音乐 BGM 替换原视频杂音）：
+
+[![动态壁纸配乐实机演示](https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/elysia_showcase_cover.jpg)](https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/elysia_wallpaper_v3_raw_with_bgm.mp4)
+
+> 点击上方预览图（或直接 [查看 / 下载 8 秒带配乐 MP4 成片](https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/elysia_wallpaper_v3_raw_with_bgm.mp4)）试听由 `flowmusic-mcp` 替换后的高品质配乐效果。
+
+---
+
 ## 核心特性
 
 - **零本地 C++ 编译依赖**：纯 Node.js 22+ ESM + TypeScript，跨 Windows / macOS / Linux 开箱即用。
@@ -56,10 +66,10 @@ flowchart LR
 
 ```bash
 # 免克隆直接运行
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz doctor
 
 # 或全局安装
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz
 ```
 
 ### 从源码本地构建
@@ -70,6 +80,15 @@ cd flowmusic-mcp
 npm ci
 npm run build
 ```
+
+### 可选依赖 `ffmpeg` 版本对齐与无 `ffmpeg` 降级运行策略
+
+- **推荐版本**：建议配合本机 **FFmpeg `>= 5.0`**（实机验证版本：**FFmpeg `7.x`**，含 `ffprobe`）使用，以解锁 `--fit-duration` 精准裁剪淡出、`--target-lufs` 人声响度规范化与自动时长回填。
+- **无 `ffmpeg` 用户的运行策略**：不安装 `ffmpeg` 时，所有核心能力（`doctor`、`auth`、`credits`、`history`、原始 MP3/WAV `generate` 与 `download`、`recover`、MCP 异步 `flowmusic_submit` / `flowmusic_job_status`）均 **100% 正常可用**。只需不传 `--fit-duration` 与 `--target-lufs`，直接获取高质量原始音频后交给 `gflow_video_assemble`、剪映或 Premiere 合成即可。
+- **一行安装 `ffmpeg`（推荐）**：
+  - Windows：`winget install Gyan.FFmpeg`
+  - macOS：`brew install ffmpeg`
+  - Ubuntu/Debian：`sudo apt install ffmpeg`
 
 ---
 
@@ -179,7 +198,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz",
         "mcp"
       ],
       "env": {
@@ -200,7 +219,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz",
         "mcp",
         "--no-spend"
       ],

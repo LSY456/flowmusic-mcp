@@ -13,6 +13,16 @@ An open-source TypeScript **CLI & MCP Server** that drives **Google Flow Music**
 
 ---
 
+## Live Showcase
+
+Generated end-to-end with **Antigravity + `gflow-cli` + `flowmusic-mcp`** (`1280×720`, `24 fps`, `8.0s`, `48 kHz` AAC, `-16 LUFS` instrumental BGM replacing the raw video audio):
+
+[![Live Wallpaper BGM Showcase](https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/elysia_showcase_cover.jpg)](https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/elysia_wallpaper_v3_raw_with_bgm.mp4)
+
+> Click the preview above (or [download/play the 8s MP4 showcase](https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/elysia_wallpaper_v3_raw_with_bgm.mp4)) to hear the replaced `flowmusic-mcp` soundtrack.
+
+---
+
 ## Key Features
 
 - **Zero Native C++ Dependencies**: Pure Node.js 22+ ESM + TypeScript; works out of the box across Windows, macOS, and Linux.
@@ -56,10 +66,10 @@ flowchart LR
 
 ```bash
 # Run directly via npx
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz doctor
 
 # Or install globally
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz
 ```
 
 ### Build from Source
@@ -70,6 +80,15 @@ cd flowmusic-mcp
 npm ci
 npm run build
 ```
+
+### Optional `ffmpeg` Alignment & Fallback Strategy (No `ffmpeg` Required for Core Usage)
+
+- **Recommended version**: **FFmpeg `>= 5.0`** (tested on **FFmpeg `7.x`**, bundled with `ffprobe`) for `--fit-duration`, `--target-lufs`, and automatic duration backfill.
+- **Running without `ffmpeg`**: All core features (`doctor`, `auth`, `credits`, `history`, `generate`, `download`, `recover`, and async MCP `flowmusic_submit` / `flowmusic_job_status`) work **100% without `ffmpeg`**. Simply omit `--fit-duration` and `--target-lufs` to receive the raw high-quality MP3/WAV track, then trim or mix in `gflow_video_assemble`, CapCut, or Premiere.
+- **Quick install (recommended)**:
+  - Windows: `winget install Gyan.FFmpeg`
+  - macOS: `brew install ffmpeg`
+  - Ubuntu/Debian: `sudo apt install ffmpeg`
 
 ---
 
@@ -179,7 +198,7 @@ Both `generate` and `download` return a standardized `gflowAudio` object (`audio
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz",
         "mcp"
       ],
       "env": {
@@ -200,7 +219,7 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.0/flowmusic-mcp-0.3.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz",
         "mcp",
         "--no-spend"
       ],
