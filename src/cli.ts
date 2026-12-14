@@ -7,6 +7,7 @@ import { runDownloadCommand } from "./commands/download.js";
 import { runGenerateCommand } from "./commands/generate.js";
 import { runHistoryCommand } from "./commands/history.js";
 import { runMcpCommand } from "./commands/mcp.js";
+import { runMixCommand } from "./commands/mix.js";
 import { runProbe } from "./commands/probe.js";
 import { runRecoverCommand } from "./commands/recover.js";
 import {
@@ -141,6 +142,9 @@ program
     parseCliPositiveInt(v, "--duration")
   )
   .option("--fit-duration", "Trim and fade out downloaded audio to exact --duration using local ffmpeg", false)
+  .option("--match-video <file>", "Inspect local video duration via ffprobe and auto-fit audio to match it")
+  .option("--seamless-loop", "Create a tail-to-head crossfaded seamless loop (ideal for live wallpapers & 3D loops)", false)
+  .option("--loop-crossfade", "Loop and crossfade short tracks to reach a longer target duration", false)
   .option(
     "--target-lufs <lufs>",
     "Normalize downloaded audio loudness to target LUFS (-40..-5, e.g. --target-lufs=-20 for voiceover BGM)",
@@ -170,6 +174,9 @@ program
       bgmPreset?: BgmPresetId;
       duration?: number;
       fitDuration: boolean;
+      matchVideo?: string;
+      seamlessLoop: boolean;
+      loopCrossfade: boolean;
       targetLufs?: number;
       variants?: number;
       dryRun: boolean;
@@ -189,6 +196,9 @@ program
         bgmPreset: opts.bgmPreset,
         duration: opts.duration,
         fitDuration: opts.fitDuration,
+        matchVideo: opts.matchVideo,
+        seamlessLoop: opts.seamlessLoop,
+        loopCrossfade: opts.loopCrossfade,
         targetLufs: opts.targetLufs,
         variants: opts.variants,
         dryRun: opts.dryRun,
@@ -236,6 +246,9 @@ program
   .option("--fit-duration <seconds>", "Trim and fade out downloaded audio to exact seconds using local ffmpeg", (v) =>
     parseCliPositiveInt(v, "--fit-duration")
   )
+  .option("--match-video <file>", "Inspect local video duration via ffprobe and auto-fit audio to match it")
+  .option("--seamless-loop", "Create a tail-to-head crossfaded seamless loop", false)
+  .option("--loop-crossfade", "Loop short tracks to reach a longer target duration", false)
   .option(
     "--target-lufs <lufs>",
     "Normalize downloaded audio loudness to target LUFS (-40..-5, e.g. --target-lufs=-20)",
@@ -250,11 +263,58 @@ program
       out: string;
       format?: AudioFormat;
       fitDuration?: number;
+      matchVideo?: string;
+      seamlessLoop: boolean;
+      loopCrossfade: boolean;
       targetLufs?: number;
       headed: boolean;
       userDataDir?: string;
     }) => {
       await runDownloadCommand(opts);
+    }
+  );
+
+program
+  .command("mix")
+  .description("Mix a local video with BGM (and optional voiceover) using ffmpeg with optional sidechain ducking (zero credits)")
+  .requiredOption("--video <file>", "Input local video file (.mp4/.mov/.mkv/.webm)")
+  .requiredOption("--bgm <file>", "Input BGM audio file (.mp3/.wav/...)")
+  .requiredOption("-o, --out <file>", "Destination video output path (.mp4/.mov/.mkv/.webm)")
+  .option("--voiceover <file>", "Optional voiceover audio track (triggers sidechain ducking on BGM)")
+  .option("--replace-audio", "Mute original video audio and replace it cleanly with BGM", false)
+  .option("--no-duck", "Disable automatic sidechain ducking")
+  .option("--bgm-volume <n>", "BGM gain multiplier (default: 1.0 for --replace-audio, 0.35 otherwise)", (v) =>
+    parseCliNonNegativeNumber(v, "--bgm-volume")
+  )
+  .option("--clip-volume <n>", "Original video audio gain multiplier (default: 1.0)", (v) =>
+    parseCliNonNegativeNumber(v, "--clip-volume")
+  )
+  .option("--voiceover-volume <n>", "Voiceover audio gain multiplier (default: 1.0)", (v) =>
+    parseCliNonNegativeNumber(v, "--voiceover-volume")
+  )
+  .action(
+    async (opts: {
+      video: string;
+      bgm: string;
+      out: string;
+      voiceover?: string;
+      replaceAudio: boolean;
+      duck: boolean;
+      bgmVolume?: number;
+      clipVolume?: number;
+      voiceoverVolume?: number;
+    }) => {
+      await runMixCommand({
+        video: opts.video,
+        bgm: opts.bgm,
+        out: opts.out,
+        voiceover: opts.voiceover,
+        replaceAudio: opts.replaceAudio,
+        duck: opts.duck,
+        bgmVolume: opts.bgmVolume,
+        clipVolume: opts.clipVolume,
+        voiceoverVolume: opts.voiceoverVolume
+      });
     }
   );
 

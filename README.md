@@ -242,7 +242,8 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
 | `flowmusic_credits` | No | `readOnlyHint: true` | Query remaining credits |
 | `flowmusic_list_tracks` | No | `readOnlyHint: true` | List recent generated tracks |
 | `flowmusic_recover` | No | `destructiveHint: false` | Match unfinished ledger jobs to remote tracks & optionally download |
-| `flowmusic_download` | No | `destructiveHint: false` | Download an existing track (+ optional trim/loudnorm) |
+| `flowmusic_download` | No | `destructiveHint: false` | Download an existing track (+ optional trim/loop/loudnorm) |
+| `flowmusic_mix` | No | `destructiveHint: false` | Mix local video + BGM (+ optional voiceover) with replace-audio or sidechain ducking |
 | `flowmusic_generate` | Yes | `destructiveHint: true` | Synchronous generation (+ `dryRun`, `variants`, `fitDuration`, `targetLufs`, progress) |
 | `flowmusic_submit` | Yes | `destructiveHint: true` | Async submission returning `jobId` immediately to prevent client timeouts |
 

@@ -229,7 +229,7 @@ describe("P6 dry-run & multi-variant batch generation", () => {
         estimatedCredits: 0,
         operationLabel: "cli_generate:gemini-music"
       })
-    ).toThrow(/--fit-duration requires a positive --duration/);
+    ).toThrow(/requires a positive --duration/);
   });
 
   it("blocks multi-variant batch before variant 1 when total credits exceed maxCredits", async () => {

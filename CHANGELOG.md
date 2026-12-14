@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **M1 Video-Aware Audio Engine** (zero new npm dependencies, powered by local FFmpeg `>= 5.0`):
+  - `--match-video <mp4>` (MCP `matchVideoPath`) on `generate` and `download`: auto-probes local video duration via `ffprobe` and fits generated/downloaded BGM to match.
+  - `--seamless-loop` (MCP `seamlessLoop`): creates tail-to-head crossfaded seamless loops ideal for live wallpapers and 3D looping animations without fade-out silence gaps.
+  - `--loop-crossfade` (MCP `loopCrossfade`): seamlessly extends tracks shorter than the target video duration.
+  - `flowmusic mix` CLI command & `flowmusic_mix` MCP tool (zero credits, available under `--no-spend`): mixes video + BGM (+ optional voiceover) with `--replace-audio` or `sidechaincompress` automatic ducking.
+- Hardened Gemini `Upload & tools` selector fallback against upcoming Gemini UI changes.
+
 ## [0.3.1] - 2026-12-14
 
 ### Fixed

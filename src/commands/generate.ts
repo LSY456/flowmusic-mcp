@@ -5,6 +5,7 @@ import { BudgetGuard } from "../core/budget.js";
 import { buildGenerateDryRunReport, runTrackedGenerationBatch } from "../core/ledger.js";
 import { SerialTaskQueue } from "../core/queue.js";
 import type { AudioFormat, BgmPresetId, GenerateMusicRequest, ProviderId } from "../core/types.js";
+import { probeVideoMetadata } from "../core/video.js";
 import { createDefaultRegistry } from "../mcp/server.js";
 
 export async function runGenerateCommand(options: {
@@ -14,6 +15,9 @@ export async function runGenerateCommand(options: {
   bgmPreset?: BgmPresetId;
   duration?: number;
   fitDuration?: boolean;
+  matchVideo?: string;
+  seamlessLoop?: boolean;
+  loopCrossfade?: boolean;
   targetLufs?: number;
   variants?: number;
   dryRun?: boolean;
@@ -39,13 +43,24 @@ export async function runGenerateCommand(options: {
   const adapter = registry.get(options.provider);
 
   const estimatedCredits = options.estimatedCredits ?? getDefaultEstimatedCredits(options.provider);
+  let resolvedDuration = options.duration;
+  let resolvedFitDuration = options.fitDuration;
+  if (options.matchVideo) {
+    const videoMeta = await probeVideoMetadata(options.matchVideo);
+    resolvedDuration = videoMeta.durationSeconds;
+    resolvedFitDuration = true;
+  }
+
   const request: GenerateMusicRequest = {
     provider: options.provider,
     prompt: options.prompt,
     title: options.title,
     bgmPreset: options.bgmPreset,
-    durationSeconds: options.duration,
-    fitDuration: options.fitDuration,
+    durationSeconds: resolvedDuration,
+    fitDuration: resolvedFitDuration,
+    matchVideoPath: options.matchVideo,
+    seamlessLoop: options.seamlessLoop,
+    loopCrossfade: options.loopCrossfade,
     targetLufs: options.targetLufs,
     variants: options.variants,
     dryRun: options.dryRun,

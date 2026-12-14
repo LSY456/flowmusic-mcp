@@ -305,7 +305,7 @@ export function validateTargetLufs(targetLufs: number): number {
 }
 
 /**
- * 构造调用 ffmpeg 进行裁剪、末尾淡出与响度规范化的参数数组（单次转码合并滤镜，杜绝 shell 注入）。
+ * 构造调用 ffmpeg 进行裁剪、末尾淡出、首尾无缝循环、短曲循环延展与响度规范化的参数数组（单次转码，杜绝 shell 注入）。
  */
 export function buildFfmpegFitArgs(options: {
   inputPath: string;
@@ -313,8 +313,38 @@ export function buildFfmpegFitArgs(options: {
   targetSeconds?: number;
   fadeOutSeconds?: number;
   targetLufs?: number;
+  seamlessLoop?: boolean;
+  loopInput?: boolean;
 }): string[] {
-  const args = ["-y", "-v", "error", "-i", options.inputPath];
+  const args = ["-y", "-v", "error"];
+  if (options.loopInput) {
+    args.push("-stream_loop", "-1");
+  }
+  args.push("-i", options.inputPath);
+
+  // 首尾无缝循环模式：将 [targetSeconds, targetSeconds + cf] 的尾段与 [0, cf] 的头段做交叉混合，消除循环接缝
+  if (options.seamlessLoop && options.targetSeconds !== undefined && options.targetSeconds > 1) {
+    const cf = Math.min(1.5, Math.max(0.5, Math.round(options.targetSeconds * 0.2 * 100) / 100));
+    const endOverlap = Math.round((options.targetSeconds + cf) * 100) / 100;
+    const postFilters: string[] = [];
+    if (options.targetLufs !== undefined) {
+      postFilters.push(`loudnorm=I=${options.targetLufs}:TP=-1.5:LRA=11`);
+    }
+    const postChain = postFilters.length > 0 ? `,${postFilters.join(",")}` : "";
+
+    const filterComplex =
+      `[0:a]asplit=2[a_main][a_tail];` +
+      `[a_main]atrim=start=0:end=${options.targetSeconds},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=${cf}[main];` +
+      `[a_tail]atrim=start=${options.targetSeconds}:end=${endOverlap},asetpts=PTS-STARTPTS,afade=t=out:st=0:d=${cf}[tail];` +
+      `[main][tail]amix=inputs=2:duration=first:normalize=0${postChain}[aout]`;
+
+    args.push("-filter_complex", filterComplex, "-map", "[aout]", "-t", String(options.targetSeconds));
+    if (options.targetLufs !== undefined) {
+      args.push("-ar", "48000");
+    }
+    args.push(options.outputPath);
+    return args;
+  }
 
   if (options.targetSeconds !== undefined && options.targetSeconds > 0) {
     args.push("-t", String(options.targetSeconds));
@@ -345,14 +375,15 @@ export function buildFfmpegFitArgs(options: {
 }
 
 /**
- * 异步使用本机 ffmpeg 对已落盘音频执行时长裁剪（含末尾淡出）和/或响度规范化（不阻塞 MCP 事件循环）。
+ * 异步使用本机 ffmpeg 对已落盘音频执行时长裁剪（含末尾淡出）、首尾无缝循环、短曲循环延展和/或响度规范化。
  * 先输出到同目录临时文件再原子替换，失败时清理临时文件并完整保留原音频。
- * 结合本机 ffprobe 自动读取真实时长，避免短于目标时长的音频被误报或误裁。
  */
 export async function fitAudioDurationWithFfmpeg(options: {
   audioPath: string;
   targetSeconds?: number;
   targetLufs?: number;
+  seamlessLoop?: boolean;
+  loopCrossfade?: boolean;
   sourceDurationSeconds?: number;
   fadeOutSeconds?: number;
   ffmpegPath?: string;
@@ -398,21 +429,33 @@ export async function fitAudioDurationWithFfmpeg(options: {
     });
   }
 
-  // 若调用方未提供原曲时长，尽力用 ffprobe 探测真实时长以精准决策是否需要裁剪
+  // 若调用方未提供原曲时长，尽力用 ffprobe 探测真实时长以精准决策裁剪或循环延展
   let knownSourceDuration = options.sourceDurationSeconds;
   if (knownSourceDuration === undefined) {
     knownSourceDuration = await probeAudioDurationSeconds(resolvedAudioPath, options.ffmpegPath);
   }
 
-  const alreadyShortEnough =
+  const isShorterThanTarget =
+    options.targetSeconds !== undefined &&
+    knownSourceDuration !== undefined &&
+    Number.isFinite(knownSourceDuration) &&
+    knownSourceDuration > 0 &&
+    knownSourceDuration < options.targetSeconds;
+
+  const alreadyExactOrShort =
     options.targetSeconds !== undefined &&
     knownSourceDuration !== undefined &&
     Number.isFinite(knownSourceDuration) &&
     knownSourceDuration > 0 &&
     knownSourceDuration <= options.targetSeconds;
 
-  // 原曲已不长于目标时长且未要求响度规范化时，直接保留原文件与真实时长
-  if (alreadyShortEnough && options.targetLufs === undefined) {
+  // 原曲已不长于目标时长，且未要求循环延展、无缝循环或响度规范化时，直接保留原文件
+  if (
+    alreadyExactOrShort &&
+    !options.loopCrossfade &&
+    !options.seamlessLoop &&
+    options.targetLufs === undefined
+  ) {
     const stat = fs.statSync(resolvedAudioPath);
     return {
       targetSeconds: options.targetSeconds,
@@ -423,10 +466,20 @@ export async function fitAudioDurationWithFfmpeg(options: {
   }
 
   const ffmpegBin = assertFfmpegAvailable(options.ffmpegPath);
-  const effectiveTargetSeconds = alreadyShortEnough ? undefined : options.targetSeconds;
+  const needsLoopInput =
+    (isShorterThanTarget && Boolean(options.loopCrossfade)) ||
+    (Boolean(options.seamlessLoop) &&
+      options.targetSeconds !== undefined &&
+      knownSourceDuration !== undefined &&
+      knownSourceDuration < options.targetSeconds + 1.5);
+
+  const effectiveTargetSeconds =
+    alreadyExactOrShort && !options.loopCrossfade && !options.seamlessLoop
+      ? undefined
+      : options.targetSeconds;
 
   let fadeOutSeconds = 0;
-  if (effectiveTargetSeconds !== undefined) {
+  if (effectiveTargetSeconds !== undefined && !options.seamlessLoop) {
     if (options.fadeOutSeconds !== undefined) {
       fadeOutSeconds = Math.max(0, options.fadeOutSeconds);
     } else if (effectiveTargetSeconds > 2) {
@@ -441,25 +494,22 @@ export async function fitAudioDurationWithFfmpeg(options: {
     outputPath: tempPath,
     targetSeconds: effectiveTargetSeconds,
     fadeOutSeconds,
-    targetLufs: options.targetLufs
+    targetLufs: options.targetLufs,
+    seamlessLoop: options.seamlessLoop,
+    loopInput: needsLoopInput
   });
 
   try {
     await execFileAsync(ffmpegBin, args, {
-      timeout: 60_000,
+      timeout: 90_000,
       windowsHide: true
     });
     fs.renameSync(tempPath, resolvedAudioPath);
     const stat = fs.statSync(resolvedAudioPath);
 
-    // 优先用 ffprobe 读出处理后的真实时长；不可用时仅在确知缩短时回填目标值
     let fittedDurationSeconds = await probeAudioDurationSeconds(resolvedAudioPath, ffmpegBin);
     if (fittedDurationSeconds === undefined) {
-      if (
-        effectiveTargetSeconds !== undefined &&
-        knownSourceDuration !== undefined &&
-        knownSourceDuration > effectiveTargetSeconds
-      ) {
+      if (effectiveTargetSeconds !== undefined && (needsLoopInput || (knownSourceDuration !== undefined && knownSourceDuration > effectiveTargetSeconds))) {
         fittedDurationSeconds = effectiveTargetSeconds;
       } else if (knownSourceDuration !== undefined) {
         fittedDurationSeconds = knownSourceDuration;
