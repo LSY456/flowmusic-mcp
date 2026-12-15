@@ -12,6 +12,12 @@ import {
   runTrackedGenerationBatch
 } from "../core/ledger.js";
 import {
+  recordLibraryTrackUsageByPath,
+  searchLibraryTracks,
+  upsertLibraryTrack,
+  upsertLibraryTracks
+} from "../core/library.js";
+import {
   assertFfmpegAvailable,
   fitAudioDurationWithFfmpeg,
   probeAudioDurationSeconds,
@@ -27,6 +33,7 @@ import {
   DownloadTrackInputShape,
   GenerateMusicInputShape,
   JobStatusInputShape,
+  LibrarySearchInputShape,
   ListProvidersInputShape,
   ListTracksInputShape,
   MixVideoAudioInputShape,
@@ -131,6 +138,12 @@ export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
     description: "Mix a local video with BGM (and optional voiceover) via local ffmpeg with optional replace-audio or sidechain ducking (zero credits).",
     spendsCredits: false,
     annotations: LOCAL_ONLY_WRITE_ANNOTATIONS
+  },
+  {
+    name: "flowmusic_library_search",
+    description: "Search the local reusable BGM asset library by mood, style, tags, duration, or local file availability (zero credits, check before generating).",
+    spendsCredits: false,
+    annotations: LOCAL_READONLY_ANNOTATIONS
   },
   {
     name: "flowmusic_generate",
@@ -251,6 +264,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           proxy: safeProxy,
           userDataDir: deps.config.userDataDir,
           jobsLedgerPath: deps.config.jobsLedgerPath,
+          libraryPath: deps.config.libraryPath,
           allowedOutputDir: deps.config.allowedOutputDir,
           browserPool: deps.sessionPool.getStatus(),
           noSpend: deps.config.noSpend,
@@ -397,6 +411,22 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
                 adapter.listTracks!(page, { limit: args.limit, offset: args.offset })
               )
           });
+          try {
+            upsertLibraryTracks(
+              deps.config.libraryPath,
+              tracks.map((track) => ({
+                trackId: track.trackId,
+                provider: track.provider,
+                title: track.title,
+                durationSeconds: track.durationSeconds,
+                prompt: track.soundPrompt,
+                instrumental: track.instrumental,
+                createdAt: track.createdAt
+              }))
+            );
+          } catch {
+            // 远端历史静默入库失败不影响列表返回
+          }
           return formatJsonResult({ ok: true, count: tracks.length, tracks });
         } catch (err) {
           return formatToolError(err, "no");
@@ -504,6 +534,20 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               result.gflowAudio.durationSeconds = probed;
             }
           }
+          try {
+            upsertLibraryTrack(deps.config.libraryPath, {
+              trackId: result.trackId,
+              provider: result.provider,
+              title: result.gflowAudio?.title,
+              localPath: result.outputPath,
+              durationSeconds: result.gflowAudio?.durationSeconds,
+              instrumental: result.gflowAudio?.instrumental,
+              lufs: args.targetLufs,
+              format: result.gflowAudio?.format ?? args.format
+            });
+          } catch {
+            // 资产库索引写入失败不影响已下载音频返回
+          }
           return formatJsonResult({ ok: true, result });
         } catch (err) {
           return formatToolError(err, "no");
@@ -536,7 +580,50 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             voiceoverVolume: args.voiceoverVolume,
             allowedOutputDir: deps.config.allowedOutputDir
           });
+          try {
+            recordLibraryTrackUsageByPath(deps.config.libraryPath, args.bgmPath);
+          } catch {
+            // 使用次数统计失败不影响视频混音结果
+          }
           return formatJsonResult({ ok: true, result });
+        } catch (err) {
+          return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push(meta.name);
+  }
+
+  if (enabledNames.has("flowmusic_library_search")) {
+    const meta = METADATA_BY_NAME.get("flowmusic_library_search")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: LibrarySearchInputShape,
+        annotations: meta.annotations
+      },
+      async (args) => {
+        try {
+          const searchResult = searchLibraryTracks(deps.config.libraryPath, {
+            query: args.query,
+            provider: args.provider,
+            bgmPreset: args.bgmPreset,
+            tags: args.tags,
+            instrumental: args.instrumental,
+            minDurationSeconds: args.minDurationSeconds,
+            maxDurationSeconds: args.maxDurationSeconds,
+            localOnly: args.localOnly,
+            favoriteOnly: args.favoriteOnly,
+            limit: args.limit
+          });
+          return formatJsonResult({
+            ok: true,
+            libraryPath: deps.config.libraryPath,
+            totalIndexed: searchResult.totalIndexed,
+            count: searchResult.tracks.length,
+            tracks: searchResult.tracks
+          });
         } catch (err) {
           return formatToolError(err, "no");
         }
@@ -585,6 +672,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
 
           const result = await runTrackedGenerationBatch({
             ledgerPath: deps.config.jobsLedgerPath,
+            libraryPath: deps.config.libraryPath,
             allowedOutputDir: deps.config.allowedOutputDir,
             budget: deps.budget,
             request: resolvedArgs,
@@ -661,6 +749,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           // 后台串行执行，不阻塞当前 MCP 工具调用，彻底规避客户端长耗时超时
           void runTrackedGenerationBatch({
             ledgerPath: deps.config.jobsLedgerPath,
+            libraryPath: deps.config.libraryPath,
             allowedOutputDir: deps.config.allowedOutputDir,
             budget: deps.budget,
             request: resolvedArgs,

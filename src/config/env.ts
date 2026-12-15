@@ -30,6 +30,7 @@ export interface RuntimeConfig {
   noSpend: boolean;
   probeLogDir: string;
   jobsLedgerPath: string;
+  libraryPath: string;
   browserIdleTtlMs: number;
   allowedOutputDir: string | null;
 }
@@ -130,6 +131,17 @@ export function resolveJobsLedgerPath(env: NodeJS.ProcessEnv = process.env): str
     return path.resolve(custom);
   }
   return path.join(os.homedir(), ".flowmusic-mcp", "jobs.jsonl");
+}
+
+/**
+ * 解析本地 BGM 资产库索引路径（纯 JSON 文件，零原生依赖）。
+ */
+export function resolveLibraryPath(env: NodeJS.ProcessEnv = process.env): string {
+  const custom = env.FLOW_MUSIC_LIBRARY_PATH?.trim();
+  if (custom) {
+    return path.resolve(custom);
+  }
+  return path.join(os.homedir(), ".flowmusic-mcp", "library.json");
 }
 
 export function resolveMaxCredits(env: NodeJS.ProcessEnv = process.env): number {
@@ -294,6 +306,7 @@ export function resolveRuntimeConfig(
     userDataDir?: string;
     probeLogDir?: string;
     jobsLedgerPath?: string;
+    libraryPath?: string;
     browserIdleTtlMs?: number;
     allowedOutputDir?: string | null;
   } = {},
@@ -302,6 +315,11 @@ export function resolveRuntimeConfig(
   let jobsLedgerPath = resolveJobsLedgerPath(env);
   if (options.jobsLedgerPath) {
     jobsLedgerPath = path.resolve(options.jobsLedgerPath);
+  }
+
+  let libraryPath = resolveLibraryPath(env);
+  if (options.libraryPath) {
+    libraryPath = path.resolve(options.libraryPath);
   }
 
   let browserIdleTtlMs = resolveBrowserIdleTtlMs(env);
@@ -328,6 +346,7 @@ export function resolveRuntimeConfig(
     noSpend: resolveNoSpend(Boolean(options.noSpend), env),
     probeLogDir: path.resolve(options.probeLogDir ?? ".probe-logs"),
     jobsLedgerPath,
+    libraryPath,
     browserIdleTtlMs,
     allowedOutputDir
   };

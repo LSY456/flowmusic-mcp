@@ -5,6 +5,7 @@ import type { Page } from "playwright-core";
 import type { MusicProviderAdapter } from "../adapters/base.js";
 import type { BudgetGuard } from "./budget.js";
 import { FlowMusicError, isFlowMusicError, type ChargedStatus } from "./errors.js";
+import { upsertLibraryTracks } from "./library.js";
 import {
   applyBgmPreset,
   assertFfmpegAvailable,
@@ -403,6 +404,8 @@ export function buildGenerateDryRunReport(options: {
  */
 export async function runTrackedGenerationBatch(options: {
   ledgerPath: string;
+  /** 可选：本地 BGM 资产库索引路径，提供后自动入库生成完成的音轨 */
+  libraryPath?: string;
   allowedOutputDir?: string | null;
   budget: BudgetGuard;
   request: GenerateMusicRequest;
@@ -554,6 +557,33 @@ export async function runTrackedGenerationBatch(options: {
       completedTracks.push(...result.tracks);
       if (!primaryGflowAudio && result.gflowAudio) {
         primaryGflowAudio = result.gflowAudio;
+      }
+
+      if (options.libraryPath && result.tracks.length > 0) {
+        try {
+          const prepared = applyBgmPreset(
+            variantRequest.prompt,
+            variantRequest.bgmPreset,
+            variantRequest.instrumental
+          );
+          upsertLibraryTracks(
+            options.libraryPath,
+            result.tracks.map((track) => ({
+              trackId: track.trackId,
+              provider: track.provider,
+              title: track.title ?? variantRequest.title,
+              localPath: track.localPath,
+              durationSeconds: track.durationSeconds,
+              prompt: prepared.prompt,
+              bgmPreset: variantRequest.bgmPreset,
+              instrumental: track.instrumental ?? prepared.instrumental,
+              lufs: variantRequest.targetLufs,
+              format: variantRequest.format
+            }))
+          );
+        } catch {
+          // 资产库索引写入失败不影响已生成并落盘的主流程结果
+        }
       }
     } catch (err) {
       if (variants > 1 && completedTracks.length > 0) {

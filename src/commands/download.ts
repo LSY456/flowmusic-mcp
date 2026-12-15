@@ -1,6 +1,7 @@
 import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
+import { upsertLibraryTrack } from "../core/library.js";
 import {
   assertFfmpegAvailable,
   fitAudioDurationWithFfmpeg,
@@ -87,6 +88,21 @@ export async function runDownloadCommand(options: {
       if (probed !== undefined) {
         result.gflowAudio.durationSeconds = probed;
       }
+    }
+
+    try {
+      upsertLibraryTrack(config.libraryPath, {
+        trackId: result.trackId,
+        provider: result.provider,
+        title: result.gflowAudio?.title,
+        localPath: result.outputPath,
+        durationSeconds: result.gflowAudio?.durationSeconds,
+        instrumental: result.gflowAudio?.instrumental,
+        lufs: options.targetLufs,
+        format: result.gflowAudio?.format ?? options.format
+      });
+    } catch {
+      // 资产库索引写入失败不影响已下载完成的音频文件
     }
 
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

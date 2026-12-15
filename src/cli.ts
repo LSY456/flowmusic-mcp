@@ -6,6 +6,12 @@ import { runDoctor } from "./commands/doctor.js";
 import { runDownloadCommand } from "./commands/download.js";
 import { runGenerateCommand } from "./commands/generate.js";
 import { runHistoryCommand } from "./commands/history.js";
+import {
+  runLibraryListCommand,
+  runLibrarySearchCommand,
+  runLibrarySyncCommand,
+  runLibraryTagCommand
+} from "./commands/library.js";
 import { runMcpCommand } from "./commands/mcp.js";
 import { runMixCommand } from "./commands/mix.js";
 import { runProbe } from "./commands/probe.js";
@@ -314,6 +320,143 @@ program
         bgmVolume: opts.bgmVolume,
         clipVolume: opts.clipVolume,
         voiceoverVolume: opts.voiceoverVolume
+      });
+    }
+  );
+
+const libraryCmd = program
+  .command("library")
+  .description("Manage and search the local reusable BGM asset library (zero credit cost)");
+
+libraryCmd
+  .command("list")
+  .description("List indexed tracks in the local BGM library")
+  .option("-p, --provider <provider>", "Filter by provider: flowmusic | gemini-music", parseProvider)
+  .option("--bgm-preset <preset>", "Filter by BGM preset: vlog | cinematic | upbeat | ambient", parseBgmPreset)
+  .option("--local-only", "Only show tracks whose local audio file still exists on disk", false)
+  .option("--favorite", "Only show favorite tracks", false)
+  .option("-l, --limit <n>", "Maximum number of tracks to list", (v) => parseCliPositiveInt(v, "--limit"), 30)
+  .action(
+    async (opts: {
+      provider?: ProviderId;
+      bgmPreset?: BgmPresetId;
+      localOnly: boolean;
+      favorite: boolean;
+      limit: number;
+    }) => {
+      await runLibraryListCommand({
+        provider: opts.provider,
+        bgmPreset: opts.bgmPreset,
+        localOnly: opts.localOnly,
+        favoriteOnly: opts.favorite,
+        limit: opts.limit
+      });
+    }
+  );
+
+libraryCmd
+  .command("search <query>")
+  .description("Search the local BGM library by Chinese/English mood, style, instrument, or tags (zero credits)")
+  .option("-p, --provider <provider>", "Filter by provider: flowmusic | gemini-music", parseProvider)
+  .option("--bgm-preset <preset>", "Filter by BGM preset: vlog | cinematic | upbeat | ambient", parseBgmPreset)
+  .option("--tags <tags>", "Comma-separated required tags (e.g. piano,loop)")
+  .option("--instrumental", "Filter instrumental tracks only")
+  .option("--min-duration <seconds>", "Minimum track duration in seconds", (v) =>
+    parseCliPositiveInt(v, "--min-duration")
+  )
+  .option("--max-duration <seconds>", "Maximum track duration in seconds", (v) =>
+    parseCliPositiveInt(v, "--max-duration")
+  )
+  .option("--local-only", "Only return tracks whose local audio file still exists on disk", false)
+  .option("--favorite", "Only return favorite tracks", false)
+  .option("-l, --limit <n>", "Maximum number of results", (v) => parseCliPositiveInt(v, "--limit"), 10)
+  .action(
+    async (
+      query: string,
+      opts: {
+        provider?: ProviderId;
+        bgmPreset?: BgmPresetId;
+        tags?: string;
+        instrumental?: boolean;
+        minDuration?: number;
+        maxDuration?: number;
+        localOnly: boolean;
+        favorite: boolean;
+        limit: number;
+      }
+    ) => {
+      await runLibrarySearchCommand({
+        query,
+        provider: opts.provider,
+        bgmPreset: opts.bgmPreset,
+        tags: opts.tags,
+        instrumental: opts.instrumental,
+        minDuration: opts.minDuration,
+        maxDuration: opts.maxDuration,
+        localOnly: opts.localOnly,
+        favoriteOnly: opts.favorite,
+        limit: opts.limit
+      });
+    }
+  );
+
+libraryCmd
+  .command("tag <trackId>")
+  .description("Add/remove tags or toggle favorite status for a track in the local library")
+  .option("-p, --provider <provider>", "Disambiguate provider: flowmusic | gemini-music", parseProvider)
+  .option("--add <tags>", "Comma-separated tags to add (e.g. anime,wallpaper)")
+  .option("--remove <tags>", "Comma-separated tags to remove")
+  .option("--favorite", "Mark this track as favorite")
+  .option("--unfavorite", "Remove favorite mark from this track")
+  .action(
+    async (
+      trackId: string,
+      opts: {
+        provider?: ProviderId;
+        add?: string;
+        remove?: string;
+        favorite?: boolean;
+        unfavorite?: boolean;
+      }
+    ) => {
+      let favorite: boolean | undefined;
+      if (opts.favorite) {
+        favorite = true;
+      } else if (opts.unfavorite) {
+        favorite = false;
+      }
+      await runLibraryTagCommand({
+        trackId,
+        provider: opts.provider,
+        add: opts.add,
+        remove: opts.remove,
+        favorite
+      });
+    }
+  );
+
+libraryCmd
+  .command("sync")
+  .description("Import succeeded tracks from local jobs.jsonl (and optionally remote history) into the local library")
+  .option("--remote", "Also fetch recent remote history via browser (zero credits)", false)
+  .option("-p, --provider <provider>", "Remote provider when --remote is set: flowmusic | gemini-music", parseProvider, "flowmusic")
+  .option("-l, --limit <n>", "Remote track history fetch limit", (v) => parseCliPositiveInt(v, "--limit"), 50)
+  .option("--headed", "Show browser window during --remote sync", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .action(
+    async (opts: {
+      remote: boolean;
+      provider: ProviderId;
+      limit: number;
+      headed: boolean;
+      userDataDir?: string;
+    }) => {
+      await runLibrarySyncCommand({
+        remote: opts.remote,
+        provider: opts.provider,
+        limit: opts.limit,
+        headed: opts.headed,
+        userDataDir: opts.userDataDir
       });
     }
   );

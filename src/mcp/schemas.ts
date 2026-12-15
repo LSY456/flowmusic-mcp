@@ -157,6 +157,26 @@ export const MixVideoAudioInputShape = {
   voiceoverVolume: z.number().nonnegative().max(4).optional().describe("Voiceover audio gain multiplier")
 };
 
+export const LibrarySearchInputShape = {
+  query: z
+    .string()
+    .max(500)
+    .optional()
+    .describe("Optional Chinese/English search query for mood, style, instrument, or title (omit to list recent tracks)"),
+  provider: ProviderIdSchema.optional().describe("Optional filter by provider: flowmusic or gemini-music"),
+  bgmPreset: BgmPresetSchema.optional().describe("Optional filter by BGM preset: vlog, cinematic, upbeat, or ambient"),
+  tags: z.array(z.string().min(1)).max(20).optional().describe("Optional list of required tags"),
+  instrumental: z.boolean().optional().describe("Optional filter for instrumental-only tracks"),
+  minDurationSeconds: z.number().nonnegative().optional().describe("Optional minimum track duration in seconds"),
+  maxDurationSeconds: z.number().positive().optional().describe("Optional maximum track duration in seconds"),
+  localOnly: z
+    .boolean()
+    .optional()
+    .describe("If true, only return tracks whose local audio file currently exists on disk"),
+  favoriteOnly: z.boolean().optional().describe("If true, only return favorite tracks"),
+  limit: z.number().int().min(1).max(50).default(10).describe("Maximum number of matching tracks to return")
+};
+
 export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape).transform((val) => ({
   ...val,
   estimatedCredits: val.estimatedCredits ?? getDefaultEstimatedCredits(val.provider)

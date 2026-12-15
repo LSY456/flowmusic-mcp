@@ -2,6 +2,7 @@ import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
 import { FlowMusicError } from "../core/errors.js";
+import { upsertLibraryTracks } from "../core/library.js";
 import type { ProviderId } from "../core/types.js";
 import { createDefaultRegistry } from "../mcp/server.js";
 
@@ -39,6 +40,22 @@ export async function runHistoryCommand(options: {
       limit: options.limit,
       offset: options.offset
     });
+    try {
+      upsertLibraryTracks(
+        config.libraryPath,
+        tracks.map((track) => ({
+          trackId: track.trackId,
+          provider: track.provider,
+          title: track.title,
+          durationSeconds: track.durationSeconds,
+          prompt: track.soundPrompt,
+          instrumental: track.instrumental,
+          createdAt: track.createdAt
+        }))
+      );
+    } catch {
+      // 远端历史静默入库失败不影响 history 正常输出
+    }
     process.stdout.write(`${JSON.stringify({ provider: options.provider, count: tracks.length, tracks }, null, 2)}\n`);
   } finally {
     await session.close().catch(() => {});
