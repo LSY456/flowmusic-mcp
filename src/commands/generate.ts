@@ -85,6 +85,7 @@ export async function runGenerateCommand(options: {
 
   const result = await runTrackedGenerationBatch({
     ledgerPath: config.jobsLedgerPath,
+    libraryPath: config.libraryPath,
     allowedOutputDir: config.allowedOutputDir,
     budget,
     request,

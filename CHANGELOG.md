@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `--loop-crossfade` (MCP `loopCrossfade`): seamlessly extends tracks shorter than the target video duration.
   - `flowmusic mix` CLI command & `flowmusic_mix` MCP tool (zero credits, available under `--no-spend`): mixes video + BGM (+ optional voiceover) with `--replace-audio` or `sidechaincompress` automatic ducking.
 - Hardened Gemini `Upload & tools` selector fallback against upcoming Gemini UI changes.
+- **M2 Local Reusable BGM Asset Library** (zero native dependencies, `~/.flowmusic-mcp/library.json`):
+  - Auto-indexes generated, downloaded, and listed tracks with automatic style/instrument tagging and mix usage tracking.
+  - `flowmusic library list | search <query> | tag <trackId> | sync` CLI commands for offline zero-credit reuse (with Chinese/English synonym expansion and ledger/remote sync).
+  - `flowmusic_library_search` read-only MCP tool (registered in both normal and `--no-spend` modes) + updated `flowmusic-bgm` Agent Skill to check local assets before spending credits.
 
 ## [0.3.1] - 2026-12-14
 

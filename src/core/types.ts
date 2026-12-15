@@ -216,3 +216,28 @@ export interface RecoverCandidate {
   matchReason: "track_id" | "operation_id" | "title_and_time";
   downloadedPath?: string;
 }
+
+/** 本地 BGM 资产库单条音轨记录，用于零积分检索与跨项目复用 */
+export interface LibraryTrackRecord {
+  trackId: string;
+  provider: ProviderId;
+  title: string;
+  localPath?: string;
+  durationSeconds?: number;
+  prompt?: string;
+  bgmPreset?: BgmPresetId;
+  tags: string[];
+  instrumental?: boolean;
+  lufs?: number;
+  format?: AudioFormat;
+  favorite: boolean;
+  usedCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LibrarySearchResultItem extends LibraryTrackRecord {
+  score: number;
+  fileExists: boolean;
+  matchedTerms: string[];
+}

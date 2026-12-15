@@ -20,6 +20,9 @@ Use this skill whenever an agent generates background music via `flowmusic-mcp` 
 
 ## Standard End-to-End Flow
 
+0. **Check local reusable BGM library first (0 credits)**:
+   - Call `flowmusic_library_search` with mood/style/instrument keywords (and optional `localOnly: true` or `bgmPreset`) before generating a new track.
+   - If a matching track has `fileExists: true`, reuse its `localPath` directly in `flowmusic_mix` or `gflow_video_assemble` (0 credits, instant). If `fileExists: false`, re-download it for free via `flowmusic_download`.
 1. **Environment & balance check (0 credits)**:
    - Call `flowmusic_doctor` (and `flowmusic_credits` when using `flowmusic`).
 2. **Preflight check (0 credits)**:

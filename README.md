@@ -244,6 +244,7 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
 | `flowmusic_recover` | No | `destructiveHint: false` | Match unfinished ledger jobs to remote tracks & optionally download |
 | `flowmusic_download` | No | `destructiveHint: false` | Download an existing track (+ optional trim/loop/loudnorm) |
 | `flowmusic_mix` | No | `destructiveHint: false` | Mix local video + BGM (+ optional voiceover) with replace-audio or sidechain ducking |
+| `flowmusic_library_search` | No | `readOnlyHint: true` | Search local reusable BGM asset library (`~/.flowmusic-mcp/library.json`) by mood/tags/duration |
 | `flowmusic_generate` | Yes | `destructiveHint: true` | Synchronous generation (+ `dryRun`, `variants`, `fitDuration`, `targetLufs`, progress) |
 | `flowmusic_submit` | Yes | `destructiveHint: true` | Async submission returning `jobId` immediately to prevent client timeouts |
 
