@@ -34,6 +34,9 @@
   "files": [
     "dist",
     "skills",
+    "assets",
+    "plugin.json",
+    "mcp_config.json",
     "README.md",
     "README.zh-CN.md",
     "SPEC.md",

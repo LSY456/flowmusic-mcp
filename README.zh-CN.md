@@ -251,9 +251,9 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
 
 ---
 
-## 内置 Agent Skill（即装即用）
+## 内置 Agent Skill 与 Antigravity Plugin
 
-仓库与发布包内置 [`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)，复制到 Antigravity / Cursor / Claude Code 的 Skills 目录后，可自动引导 Agent 遵循：`dryRun` 预检 → `flowmusic_submit` 异步轮询 → 异常先 `flowmusic_recover` 绝不重复扣费 → `gflow_video_assemble` 无缝交接。
+仓库与发布包内置完整的 Antigravity 插件清单（[`plugin.json`](./plugin.json)、[`mcp_config.json`](./mcp_config.json)、[`assets/logo.svg`](./assets/logo.svg) 与 [`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)），支持直接作为插件加载；同时支持 Streamable HTTP MCP（`flowmusic mcp --http --port 3847`）与零依赖本地网页资产库试听（`flowmusic preview --port 3848`）。
 
 ---
 
