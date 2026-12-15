@@ -1,0 +1,663 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { BudgetGuard } from "./budget.js";
+import { FlowMusicError, isFlowMusicError } from "./errors.js";
+import { runTrackedGenerationBatch } from "./ledger.js";
+import { recordLibraryTrackUsageByPath, searchLibraryTracks } from "./library.js";
+import {
+  assertFfmpegAvailable,
+  buildGflowAudioHandoff,
+  fitAudioDurationWithFfmpeg,
+  probeAudioDurationSeconds,
+  validateAudioOutputPath,
+  validateTargetLufs
+} from "./media.js";
+import { resolveProviderRoute } from "./router.js";
+import type {
+  AudioFormat,
+  BgmPresetId,
+  GenerateMusicRequest,
+  GenerateMusicResult,
+  GflowAudioHandoff,
+  ProviderId,
+  ProviderSelection,
+  QualityTier,
+  RoutingDecision
+} from "./types.js";
+import { mixAudioWithVideo, validateVideoOutputPath, type MixVideoAudioResult } from "./video.js";
+
+const execFileAsync = promisify(execFile);
+
+/** 单张 Cue Sheet 最多允许的场景段数，避免无意提交超长任务消耗大量积分 */
+export const MAX_CUE_SEGMENTS = 12;
+
+/** 本地资产库零积分复用命中的最低相关性得分阈值 */
+const MIN_LIBRARY_REUSE_SCORE = 4;
+
+export interface CueSegmentInput {
+  id?: string;
+  title?: string;
+  prompt?: string;
+  durationSeconds: number;
+  bgmPreset?: BgmPresetId;
+  instrumental?: boolean;
+  provider?: ProviderSelection;
+  tier?: QualityTier;
+  /** 默认 true：生成前先在本地资产库零积分检索匹配音轨 */
+  reuseLocal?: boolean;
+  /** 可选：直接复用指定本地音频文件，跳过生成（0 积分） */
+  audioPath?: string;
+}
+
+export interface CueSheetRequest {
+  segments: CueSegmentInput[];
+  outputPath: string;
+  crossfadeSeconds?: number;
+  targetLufs?: number;
+  provider?: ProviderSelection;
+  tier?: QualityTier;
+  format?: AudioFormat;
+  reuseLocal?: boolean;
+  videoPath?: string;
+  mixedVideoOutputPath?: string;
+  replaceAudio?: boolean;
+  duck?: boolean;
+  dryRun?: boolean;
+}
+
+export interface PlannedCueSegment {
+  index: number;
+  id: string;
+  title: string;
+  prompt: string;
+  durationSeconds: number;
+  bgmPreset?: BgmPresetId;
+  instrumental?: boolean;
+  source: "local_file" | "library_reuse" | "generate";
+  localPath?: string;
+  reusedTrackId?: string;
+  provider?: ProviderId;
+  routing?: RoutingDecision;
+  estimatedCredits: number;
+}
+
+export interface CueSheetPlanReport {
+  dryRun: boolean;
+  outputPath: string;
+  format: AudioFormat;
+  crossfadeSeconds: number;
+  targetLufs?: number;
+  ffmpegPath: string;
+  totalSegments: number;
+  reusedSegments: number;
+  generatedSegments: number;
+  totalEstimatedCredits: number;
+  maxCredits: number;
+  segments: PlannedCueSegment[];
+}
+
+export interface ExecutedCueSegment extends PlannedCueSegment {
+  resolvedAudioPath: string;
+  trackId?: string;
+  creditsUsed?: number;
+}
+
+export interface CueSheetScoreResult {
+  outputPath: string;
+  bytesWritten: number;
+  durationSeconds?: number;
+  crossfadeSeconds: number;
+  totalEstimatedCredits: number;
+  totalCreditsUsed: number;
+  reusedSegments: number;
+  generatedSegments: number;
+  segments: ExecutedCueSegment[];
+  gflowAudio: GflowAudioHandoff;
+  mixedVideo?: MixVideoAudioResult;
+}
+
+function inferFormat(format: AudioFormat | undefined, outputPath: string): AudioFormat {
+  if (format) {
+    return format;
+  }
+  if (outputPath.toLowerCase().endsWith(".wav")) {
+    return "wav";
+  }
+  return "mp3";
+}
+
+/**
+ * 预检多场景 Cue Sheet：校验段配置、输出沙箱、本地 ffmpeg、本地资产库零积分复用预测、
+ * 策略路由决策，并在启动浏览器前统一执行总预算 BudgetGuard 拦截。
+ */
+export function planCueSheet(options: {
+  request: CueSheetRequest;
+  budget: BudgetGuard;
+  libraryPath?: string;
+  allowedOutputDir?: string | null;
+  ffmpegPath?: string;
+  operationLabel: string;
+}): CueSheetPlanReport {
+  const { request } = options;
+
+  if (!Array.isArray(request.segments) || request.segments.length === 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "Cue sheet must contain at least 1 segment.",
+      charged: "no",
+      next_action: "Provide a non-empty segments array in the cue sheet plan."
+    });
+  }
+
+  if (request.segments.length > MAX_CUE_SEGMENTS) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Cue sheet has ${request.segments.length} segments, exceeding the maximum of ${MAX_CUE_SEGMENTS}.`,
+      charged: "no",
+      next_action: `Split the cue sheet into at most ${MAX_CUE_SEGMENTS} segments.`
+    });
+  }
+
+  const resolvedOutputPath = validateAudioOutputPath(request.outputPath, options.allowedOutputDir);
+  const format = inferFormat(request.format, resolvedOutputPath);
+
+  if (request.targetLufs !== undefined) {
+    validateTargetLufs(request.targetLufs);
+  }
+
+  const rawCrossfade = request.crossfadeSeconds ?? 1.5;
+  if (!Number.isFinite(rawCrossfade) || rawCrossfade < 0 || rawCrossfade > 5) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid crossfadeSeconds (${String(rawCrossfade)}); must be between 0 and 5 seconds.`,
+      charged: "no",
+      next_action: "Pass crossfadeSeconds between 0 and 5 (default: 1.5)."
+    });
+  }
+
+  if (request.videoPath) {
+    if (!fs.existsSync(path.resolve(request.videoPath))) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `Input video file does not exist: ${path.resolve(request.videoPath)}`,
+        charged: "no",
+        next_action: "Verify --video / videoPath and retry."
+      });
+    }
+    if (!request.mixedVideoOutputPath) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: "mixedVideoOutputPath (--video-out) is required when videoPath (--video) is provided.",
+        charged: "no",
+        next_action: "Pass --video-out ./scored.mp4 alongside --video."
+      });
+    }
+    validateVideoOutputPath(request.mixedVideoOutputPath, options.allowedOutputDir);
+  }
+
+  const resolvedFfmpegPath = assertFfmpegAvailable(options.ffmpegPath);
+  const defaultProvider: ProviderSelection = request.provider ?? "auto";
+  const defaultTier: QualityTier | undefined = request.tier;
+  const defaultReuseLocal = request.reuseLocal ?? true;
+
+  const plannedSegments: PlannedCueSegment[] = [];
+  let minDuration = Number.POSITIVE_INFINITY;
+  let totalEstimatedCredits = 0;
+  let reusedSegments = 0;
+  let generatedSegments = 0;
+
+  for (let i = 0; i < request.segments.length; i += 1) {
+    const seg = request.segments[i]!;
+    const segIndex = i + 1;
+    const segId = seg.id?.trim() || `cue-${segIndex}`;
+    const segTitle = seg.title?.trim() || `Scene ${segIndex}`;
+
+    if (!Number.isFinite(seg.durationSeconds) || seg.durationSeconds < 1 || seg.durationSeconds > 600) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `Segment "${segId}" has invalid durationSeconds (${String(seg.durationSeconds)}); expected 1..600.`,
+        charged: "no",
+        next_action: "Set a positive durationSeconds between 1 and 600 for each cue segment."
+      });
+    }
+
+    if (seg.durationSeconds < minDuration) {
+      minDuration = seg.durationSeconds;
+    }
+
+    if (seg.audioPath) {
+      const resolvedLocal = path.resolve(seg.audioPath);
+      if (!fs.existsSync(resolvedLocal)) {
+        throw new FlowMusicError({
+          code: "INVALID_CONFIG",
+          message: `Segment "${segId}" audioPath does not exist: ${resolvedLocal}`,
+          charged: "no",
+          next_action: "Verify the local audioPath in your cue sheet and retry."
+        });
+      }
+      reusedSegments += 1;
+      plannedSegments.push({
+        index: segIndex,
+        id: segId,
+        title: segTitle,
+        prompt: seg.prompt?.trim() || "",
+        durationSeconds: seg.durationSeconds,
+        bgmPreset: seg.bgmPreset,
+        instrumental: seg.instrumental,
+        source: "local_file",
+        localPath: resolvedLocal,
+        estimatedCredits: 0
+      });
+      continue;
+    }
+
+    const prompt = seg.prompt?.trim() ?? "";
+    if (!prompt) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `Segment "${segId}" requires either a non-empty prompt or an existing local audioPath.`,
+        charged: "no",
+        next_action: "Add a prompt (or audioPath) to every cue segment."
+      });
+    }
+
+    const shouldReuseLocal = seg.reuseLocal ?? defaultReuseLocal;
+    if (shouldReuseLocal && options.libraryPath && fs.existsSync(options.libraryPath)) {
+      const search = searchLibraryTracks(options.libraryPath, {
+        query: prompt,
+        bgmPreset: seg.bgmPreset,
+        instrumental: seg.instrumental,
+        localOnly: true,
+        limit: 1
+      });
+      const hit = search.tracks[0];
+      if (hit && hit.fileExists && hit.localPath && hit.score >= MIN_LIBRARY_REUSE_SCORE) {
+        reusedSegments += 1;
+        plannedSegments.push({
+          index: segIndex,
+          id: segId,
+          title: segTitle,
+          prompt,
+          durationSeconds: seg.durationSeconds,
+          bgmPreset: seg.bgmPreset,
+          instrumental: seg.instrumental,
+          source: "library_reuse",
+          localPath: hit.localPath,
+          reusedTrackId: hit.trackId,
+          provider: hit.provider,
+          estimatedCredits: 0
+        });
+        continue;
+      }
+    }
+
+    const route = resolveProviderRoute({
+      provider: seg.provider ?? defaultProvider,
+      tier: seg.tier ?? defaultTier,
+      format,
+      variants: 1,
+      maxCredits: Math.max(0, options.budget.maxCredits - totalEstimatedCredits),
+      noSpend: options.budget.noSpend
+    });
+
+    totalEstimatedCredits += route.estimatedCreditsPerTrack;
+    generatedSegments += 1;
+    plannedSegments.push({
+      index: segIndex,
+      id: segId,
+      title: segTitle,
+      prompt,
+      durationSeconds: seg.durationSeconds,
+      bgmPreset: seg.bgmPreset,
+      instrumental: seg.instrumental,
+      source: "generate",
+      provider: route.resolvedProvider,
+      routing: route,
+      estimatedCredits: route.estimatedCreditsPerTrack
+    });
+  }
+
+  // 发起任何生成前统一用总预算过 BudgetGuard，超限时零扣费直接拒绝
+  if (generatedSegments > 0) {
+    options.budget.assertCanSpend(totalEstimatedCredits, options.operationLabel);
+  }
+
+  // 防止 crossfade 超过最短分段的 40% 导致 ffmpeg acrossfade 失败
+  const safeCrossfade =
+    plannedSegments.length <= 1
+      ? 0
+      : Math.round(Math.min(rawCrossfade, Math.max(0, minDuration * 0.4)) * 100) / 100;
+
+  return {
+    dryRun: Boolean(request.dryRun),
+    outputPath: resolvedOutputPath,
+    format,
+    crossfadeSeconds: safeCrossfade,
+    ...(request.targetLufs !== undefined ? { targetLufs: request.targetLufs } : {}),
+    ffmpegPath: resolvedFfmpegPath,
+    totalSegments: plannedSegments.length,
+    reusedSegments,
+    generatedSegments,
+    totalEstimatedCredits,
+    maxCredits: options.budget.maxCredits,
+    segments: plannedSegments
+  };
+}
+
+/**
+ * 构造 ffmpeg 多段音频拼接（acrossfade 交叉淡化或 concat 顺序拼接 + 可选 loudnorm）参数数组。
+ */
+export function buildStitchAudioArgs(options: {
+  segmentPaths: string[];
+  outputPath: string;
+  crossfadeSeconds: number;
+  targetLufs?: number;
+}): string[] {
+  if (options.segmentPaths.length === 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "At least one audio segment is required for stitching.",
+      charged: "no",
+      next_action: "Provide one or more audio segments."
+    });
+  }
+
+  const args = ["-y", "-v", "error"];
+  for (const segPath of options.segmentPaths) {
+    args.push("-i", segPath);
+  }
+
+  if (options.segmentPaths.length === 1) {
+    if (options.targetLufs !== undefined) {
+      args.push("-af", `loudnorm=I=${options.targetLufs}:TP=-1.5:LRA=11`, "-ar", "48000");
+    }
+    args.push(options.outputPath);
+    return args;
+  }
+
+  const filterParts: string[] = [];
+  let currentLabel = "[0:a]";
+
+  if (options.crossfadeSeconds > 0) {
+    for (let i = 1; i < options.segmentPaths.length; i += 1) {
+      const nextLabel = i === options.segmentPaths.length - 1 ? "[stitched]" : `[cf${i}]`;
+      filterParts.push(
+        `${currentLabel}[${i}:a]acrossfade=d=${options.crossfadeSeconds}:c1=tri:c2=tri${nextLabel}`
+      );
+      currentLabel = nextLabel;
+    }
+  } else {
+    const inputs = options.segmentPaths.map((_, idx) => `[${idx}:a]`).join("");
+    filterParts.push(`${inputs}concat=n=${options.segmentPaths.length}:v=0:a=1[stitched]`);
+    currentLabel = "[stitched]";
+  }
+
+  let finalLabel = currentLabel;
+  if (options.targetLufs !== undefined) {
+    filterParts.push(`${currentLabel}loudnorm=I=${options.targetLufs}:TP=-1.5:LRA=11[aout]`);
+    finalLabel = "[aout]";
+  }
+
+  args.push("-filter_complex", filterParts.join(";"), "-map", finalLabel);
+  if (options.targetLufs !== undefined) {
+    args.push("-ar", "48000");
+  }
+  args.push(options.outputPath);
+  return args;
+}
+
+/**
+ * 使用本机 ffmpeg 将多段音频按跨场景交叉淡化无缝拼接为单条完整配乐（原子落盘）。
+ */
+export async function stitchAudioSegmentsWithFfmpeg(options: {
+  segmentPaths: string[];
+  outputPath: string;
+  crossfadeSeconds: number;
+  targetLufs?: number;
+  allowedOutputDir?: string | null;
+  ffmpegPath?: string;
+}): Promise<{ outputPath: string; bytesWritten: number; durationSeconds?: number }> {
+  const resolvedOutput = validateAudioOutputPath(options.outputPath, options.allowedOutputDir);
+  const ffmpegBin = assertFfmpegAvailable(options.ffmpegPath);
+
+  const outDir = path.dirname(resolvedOutput);
+  fs.mkdirSync(outDir, { recursive: true });
+  const parsed = path.parse(resolvedOutput);
+  const tempOutput = path.join(parsed.dir, `${parsed.name}.score-${process.pid}-${Date.now()}${parsed.ext}`);
+
+  const args = buildStitchAudioArgs({
+    segmentPaths: options.segmentPaths,
+    outputPath: tempOutput,
+    crossfadeSeconds: options.crossfadeSeconds,
+    targetLufs: options.targetLufs
+  });
+
+  try {
+    await execFileAsync(ffmpegBin, args, {
+      timeout: 120_000,
+      windowsHide: true
+    });
+    fs.renameSync(tempOutput, resolvedOutput);
+    const stat = fs.statSync(resolvedOutput);
+    const durationSeconds = await probeAudioDurationSeconds(resolvedOutput, ffmpegBin);
+    return {
+      outputPath: resolvedOutput,
+      bytesWritten: stat.size,
+      durationSeconds
+    };
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempOutput)) {
+        fs.unlinkSync(tempOutput);
+      }
+    } catch {
+      // 忽略临时文件清理异常
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new FlowMusicError({
+      code: "TASK_FAILED",
+      message: `ffmpeg failed while stitching cue sheet segments: ${detail}`,
+      charged: "no",
+      next_action: "Check FFmpeg (>= 5.0) installation and segment audio files, then retry.",
+      cause: err
+    });
+  }
+}
+
+/**
+ * 执行完整的多场景 Cue Sheet 配乐编排：
+ * 前置预检与总预算校验 -> 本地零积分复用 / 串行生成缺失段（绝不自动重试）-> 各段精确时长对齐 -> acrossfade 拼接 -> 可选混入视频。
+ */
+export async function executeCueSheetScore(options: {
+  request: CueSheetRequest;
+  ledgerPath: string;
+  libraryPath?: string;
+  allowedOutputDir?: string | null;
+  budget: BudgetGuard;
+  operationLabel: string;
+  ffmpegPath?: string;
+  executeGenerate: (provider: ProviderId, req: GenerateMusicRequest, segmentIndex: number) => Promise<GenerateMusicResult>;
+}): Promise<CueSheetScoreResult> {
+  const plan = planCueSheet({
+    request: options.request,
+    budget: options.budget,
+    libraryPath: options.libraryPath,
+    allowedOutputDir: options.allowedOutputDir,
+    ffmpegPath: options.ffmpegPath,
+    operationLabel: options.operationLabel
+  });
+
+  const outDir = path.dirname(plan.outputPath);
+  fs.mkdirSync(outDir, { recursive: true });
+  const tempWorkDir = path.join(outDir, `.flowmusic-score-${process.pid}-${Date.now()}`);
+  fs.mkdirSync(tempWorkDir, { recursive: true });
+
+  const executedSegments: ExecutedCueSegment[] = [];
+  const preparedSegmentPaths: string[] = [];
+  let totalCreditsUsed = 0;
+
+  try {
+    for (const seg of plan.segments) {
+      // 为相邻段留出 crossfade 重叠余量，确保拼接总时长贴合各段之和
+      const segTargetDuration =
+        plan.segments.length > 1 && seg.index < plan.segments.length && plan.crossfadeSeconds > 0
+          ? Math.round((seg.durationSeconds + plan.crossfadeSeconds) * 100) / 100
+          : seg.durationSeconds;
+
+      let rawSegmentAudioPath = "";
+      let trackId = seg.reusedTrackId;
+      let creditsUsed = 0;
+
+      if (seg.source === "local_file" || seg.source === "library_reuse") {
+        if (!seg.localPath) {
+          throw new FlowMusicError({
+            code: "TASK_FAILED",
+            message: `Segment "${seg.id}" expected localPath but none was resolved.`,
+            charged: totalCreditsUsed > 0 ? "yes" : "no",
+            next_action: "Verify the cue sheet local file path or library index."
+          });
+        }
+        const copyExt = path.extname(seg.localPath) || `.${plan.format}`;
+        rawSegmentAudioPath = path.join(tempWorkDir, `seg-${seg.index}-raw${copyExt}`);
+        fs.copyFileSync(seg.localPath, rawSegmentAudioPath);
+
+        if (seg.source === "library_reuse" && options.libraryPath) {
+          try {
+            recordLibraryTrackUsageByPath(options.libraryPath, seg.localPath);
+          } catch {
+            // 复用计数失败不影响主流程
+          }
+        }
+      } else {
+        const targetProvider = seg.provider!;
+        rawSegmentAudioPath = path.join(tempWorkDir, `seg-${seg.index}-gen.${plan.format}`);
+        const genRequest: GenerateMusicRequest = {
+          provider: targetProvider,
+          prompt: seg.prompt,
+          title: seg.title,
+          bgmPreset: seg.bgmPreset,
+          durationSeconds: Math.ceil(segTargetDuration),
+          instrumental: seg.instrumental,
+          outputPath: rawSegmentAudioPath,
+          format: plan.format,
+          estimatedCredits: seg.estimatedCredits
+        };
+
+        try {
+          const genResult = await runTrackedGenerationBatch({
+            ledgerPath: options.ledgerPath,
+            libraryPath: options.libraryPath,
+            allowedOutputDir: options.allowedOutputDir,
+            budget: options.budget,
+            request: genRequest,
+            estimatedCredits: seg.estimatedCredits,
+            operationLabel: `${options.operationLabel}:${seg.id}`,
+            executeVariant: (variantReq) => options.executeGenerate(targetProvider, variantReq, seg.index)
+          });
+
+          const primaryTrack = genResult.tracks[0];
+          if (!primaryTrack?.localPath) {
+            throw new FlowMusicError({
+              code: "TASK_FAILED",
+              message: `Segment "${seg.id}" did not produce a local audio file.`,
+              charged: (genResult.creditsUsed ?? 0) > 0 || totalCreditsUsed > 0 ? "yes" : "maybe",
+              next_action: "Run `flowmusic recover` to inspect generated tracks."
+            });
+          }
+          rawSegmentAudioPath = primaryTrack.localPath;
+          trackId = primaryTrack.trackId;
+          creditsUsed = genResult.creditsUsed ?? 0;
+          totalCreditsUsed += creditsUsed;
+        } catch (err) {
+          const errMessage = err instanceof Error ? err.message : String(err);
+          const innerCode = isFlowMusicError(err) ? err.code : "TASK_FAILED";
+          const innerNextAction = isFlowMusicError(err)
+            ? err.next_action
+            : "Run `flowmusic recover` before retrying manually.";
+          throw new FlowMusicError({
+            code: innerCode,
+            message: `Cue segment ${seg.index}/${plan.totalSegments} ("${seg.id}") failed: ${errMessage}`,
+            charged: totalCreditsUsed > 0 ? "yes" : isFlowMusicError(err) ? err.charged : "maybe",
+            next_action: innerNextAction,
+            details: {
+              failedSegmentId: seg.id,
+              completedSegments: executedSegments
+            },
+            cause: err
+          });
+        }
+      }
+
+      // 将每段音频精确裁剪或循环延展至目标时长（在临时目录操作，绝不破坏原素材）
+      await fitAudioDurationWithFfmpeg({
+        audioPath: rawSegmentAudioPath,
+        targetSeconds: segTargetDuration,
+        loopCrossfade: true,
+        fadeOutSeconds: seg.index === plan.segments.length ? Math.min(1.5, seg.durationSeconds * 0.2) : 0,
+        ffmpegPath: plan.ffmpegPath
+      });
+
+      preparedSegmentPaths.push(rawSegmentAudioPath);
+      executedSegments.push({
+        ...seg,
+        resolvedAudioPath: rawSegmentAudioPath,
+        trackId,
+        creditsUsed
+      });
+    }
+
+    const stitched = await stitchAudioSegmentsWithFfmpeg({
+      segmentPaths: preparedSegmentPaths,
+      outputPath: plan.outputPath,
+      crossfadeSeconds: plan.crossfadeSeconds,
+      targetLufs: plan.targetLufs,
+      allowedOutputDir: options.allowedOutputDir,
+      ffmpegPath: plan.ffmpegPath
+    });
+
+    let mixedVideo: MixVideoAudioResult | undefined;
+    if (options.request.videoPath && options.request.mixedVideoOutputPath) {
+      mixedVideo = await mixAudioWithVideo({
+        videoPath: options.request.videoPath,
+        bgmPath: stitched.outputPath,
+        outputPath: options.request.mixedVideoOutputPath,
+        replaceAudio: options.request.replaceAudio,
+        duck: options.request.duck,
+        allowedOutputDir: options.allowedOutputDir,
+        ffmpegPath: plan.ffmpegPath
+      });
+    }
+
+    const gflowAudio = buildGflowAudioHandoff({
+      audioPath: stitched.outputPath,
+      trackId: `cue-score-${Date.now()}`,
+      title: `Cue Sheet Score (${plan.totalSegments} segments)`,
+      format: plan.format,
+      durationSeconds: stitched.durationSeconds,
+      instrumental: true,
+      provider: executedSegments.find((s) => s.provider)?.provider ?? "gemini-music"
+    });
+
+    return {
+      outputPath: stitched.outputPath,
+      bytesWritten: stitched.bytesWritten,
+      durationSeconds: stitched.durationSeconds,
+      crossfadeSeconds: plan.crossfadeSeconds,
+      totalEstimatedCredits: plan.totalEstimatedCredits,
+      totalCreditsUsed,
+      reusedSegments: plan.reusedSegments,
+      generatedSegments: plan.generatedSegments,
+      segments: executedSegments,
+      gflowAudio,
+      ...(mixedVideo ? { mixedVideo } : {})
+    };
+  } finally {
+    try {
+      fs.rmSync(tempWorkDir, { recursive: true, force: true });
+    } catch {
+      // 忽略临时工作目录清理异常
+    }
+  }
+}

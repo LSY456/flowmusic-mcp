@@ -25,6 +25,8 @@ import {
   validateTargetLufs
 } from "../core/media.js";
 import type { SerialTaskQueue } from "../core/queue.js";
+import { resolveProviderRoute } from "../core/router.js";
+import { executeCueSheetScore, planCueSheet } from "../core/score.js";
 import { mixAudioWithVideo, probeVideoMetadata } from "../core/video.js";
 import type { AsyncJobStore } from "./jobs.js";
 import {
@@ -38,7 +40,8 @@ import {
   ListTracksInputShape,
   MixVideoAudioInputShape,
   QueueStatusInputShape,
-  RecoverInputShape
+  RecoverInputShape,
+  ScoreVideoInputShape
 } from "./schemas.js";
 
 export interface ToolMetadata {
@@ -154,6 +157,12 @@ export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
   {
     name: "flowmusic_submit",
     description: "Submit a music generation job asynchronously and return a jobId immediately (poll with flowmusic_job_status to avoid client timeouts).",
+    spendsCredits: true,
+    annotations: BILLED_GENERATION_ANNOTATIONS
+  },
+  {
+    name: "flowmusic_score_video",
+    description: "Orchestrate a multi-scene Cue Sheet (1..12 scenes) with local library reuse, auto routing, up-front total budget check, acrossfade stitching, and optional video mixing.",
     spendsCredits: true,
     annotations: BILLED_GENERATION_ANNOTATIONS
   }
@@ -644,12 +653,24 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       },
       async (args, extra) => {
         try {
-          const adapter = deps.registry.get(args.provider);
-          const estimatedCredits = args.estimatedCredits ?? getDefaultEstimatedCredits(args.provider);
-          let resolvedArgs = args;
+          const route = resolveProviderRoute({
+            provider: args.provider,
+            tier: args.tier,
+            format: args.format,
+            outputPath: args.outputPath,
+            variants: args.variants,
+            maxCredits: deps.config.maxCredits,
+            noSpend: deps.config.noSpend,
+            estimatedCreditsOverride: args.estimatedCredits
+          });
+          const resolvedProvider = route.resolvedProvider;
+          const adapter = deps.registry.get(resolvedProvider);
+          const estimatedCredits =
+            args.estimatedCredits ?? route.estimatedCreditsPerTrack ?? getDefaultEstimatedCredits(resolvedProvider);
+          let resolvedArgs = { ...args, provider: resolvedProvider };
           if (args.matchVideoPath) {
             const videoMeta = await probeVideoMetadata(args.matchVideoPath);
-            resolvedArgs = { ...args, durationSeconds: videoMeta.durationSeconds, fitDuration: true };
+            resolvedArgs = { ...resolvedArgs, durationSeconds: videoMeta.durationSeconds, fitDuration: true };
           }
           if (resolvedArgs.dryRun) {
             const preview = buildGenerateDryRunReport({
@@ -657,8 +678,11 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               budget: deps.budget,
               request: resolvedArgs,
               estimatedCredits,
-              operationLabel: `flowmusic_generate:${resolvedArgs.provider}`
+              operationLabel: `flowmusic_generate:${resolvedProvider}`
             });
+            if (args.provider === "auto" || args.tier) {
+              preview.routing = route;
+            }
             return formatJsonResult({ ok: true, result: preview });
           }
 
@@ -667,7 +691,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             extra,
             0,
             totalVariants,
-            `Starting ${resolvedArgs.provider} generation (${totalVariants} variant(s))...`
+            `Starting ${resolvedProvider} generation (${totalVariants} variant(s))...`
           );
 
           const result = await runTrackedGenerationBatch({
@@ -677,16 +701,16 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             budget: deps.budget,
             request: resolvedArgs,
             estimatedCredits,
-            operationLabel: `flowmusic_generate:${args.provider}`,
+            operationLabel: `flowmusic_generate:${resolvedProvider}`,
             executeVariant: async (variantRequest, variantIndex) => {
               await trySendProgress(
                 extra,
                 variantIndex - 1,
                 totalVariants,
-                `Generating variant ${variantIndex}/${totalVariants} via ${args.provider}...`
+                `Generating variant ${variantIndex}/${totalVariants} via ${resolvedProvider}...`
               );
               const variantResult = await deps.queue.enqueue({
-                label: `generate:${args.provider}:v${variantIndex}`,
+                label: `generate:${resolvedProvider}:v${variantIndex}`,
                 billed: true,
                 run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
               });
@@ -699,6 +723,9 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               return variantResult;
             }
           });
+          if (args.provider === "auto" || args.tier) {
+            result.routing = route;
+          }
           return formatJsonResult({ ok: true, result });
         } catch (err) {
           return formatToolError(err, "maybe");
@@ -719,12 +746,24 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       },
       async (args) => {
         try {
-          const adapter = deps.registry.get(args.provider);
-          const estimatedCredits = args.estimatedCredits ?? getDefaultEstimatedCredits(args.provider);
-          let resolvedArgs = args;
+          const route = resolveProviderRoute({
+            provider: args.provider,
+            tier: args.tier,
+            format: args.format,
+            outputPath: args.outputPath,
+            variants: args.variants,
+            maxCredits: deps.config.maxCredits,
+            noSpend: deps.config.noSpend,
+            estimatedCreditsOverride: args.estimatedCredits
+          });
+          const resolvedProvider = route.resolvedProvider;
+          const adapter = deps.registry.get(resolvedProvider);
+          const estimatedCredits =
+            args.estimatedCredits ?? route.estimatedCreditsPerTrack ?? getDefaultEstimatedCredits(resolvedProvider);
+          let resolvedArgs = { ...args, provider: resolvedProvider };
           if (args.matchVideoPath) {
             const videoMeta = await probeVideoMetadata(args.matchVideoPath);
-            resolvedArgs = { ...args, durationSeconds: videoMeta.durationSeconds, fitDuration: true };
+            resolvedArgs = { ...resolvedArgs, durationSeconds: videoMeta.durationSeconds, fitDuration: true };
           }
 
           // 同步完成所有前置校验（参数、沙箱、预算、ffmpeg），超限或非法时零扣费立即拦截
@@ -733,15 +772,18 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             budget: deps.budget,
             request: resolvedArgs,
             estimatedCredits,
-            operationLabel: `flowmusic_submit:${resolvedArgs.provider}`
+            operationLabel: `flowmusic_submit:${resolvedProvider}`
           });
+          if (args.provider === "auto" || args.tier) {
+            preview.routing = route;
+          }
 
           if (resolvedArgs.dryRun) {
             return formatJsonResult({ ok: true, result: preview });
           }
 
           const job = deps.jobStore.createJob({
-            provider: resolvedArgs.provider,
+            provider: resolvedProvider,
             variants: preview.variants,
             totalEstimatedCredits: preview.totalEstimatedCredits
           });
@@ -754,12 +796,12 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             budget: deps.budget,
             request: resolvedArgs,
             estimatedCredits,
-            operationLabel: `flowmusic_submit:${args.provider}`,
+            operationLabel: `flowmusic_submit:${resolvedProvider}`,
             jobId: job.jobId,
             executeVariant: async (variantRequest, variantIndex) => {
               deps.jobStore.markRunning(job.jobId, variantIndex - 1);
               const variantResult = await deps.queue.enqueue({
-                label: `submit:${args.provider}:${job.jobId.slice(0, 8)}:v${variantIndex}`,
+                label: `submit:${resolvedProvider}:${job.jobId.slice(0, 8)}:v${variantIndex}`,
                 billed: true,
                 run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
               });
@@ -768,6 +810,9 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             }
           }).then(
             (result) => {
+              if (args.provider === "auto" || args.tier) {
+                result.routing = route;
+              }
               deps.jobStore.markSucceeded(job.jobId, result);
             },
             (err) => {
@@ -780,12 +825,61 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             jobId: job.jobId,
             status: job.status,
             provider: job.provider,
+            ...(args.provider === "auto" || args.tier ? { routing: route } : {}),
             variants: job.variants,
             totalEstimatedCredits: job.totalEstimatedCredits,
             next_action: `Poll flowmusic_job_status with {"jobId":"${job.jobId}"} until status is "succeeded" or "failed".`
           });
         } catch (err) {
           return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push(meta.name);
+  }
+
+  if (enabledNames.has("flowmusic_score_video")) {
+    const meta = METADATA_BY_NAME.get("flowmusic_score_video")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: ScoreVideoInputShape,
+        annotations: meta.annotations
+      },
+      async (args) => {
+        try {
+          if (args.dryRun) {
+            const report = planCueSheet({
+              request: args,
+              budget: deps.budget,
+              libraryPath: deps.config.libraryPath,
+              allowedOutputDir: deps.config.allowedOutputDir,
+              operationLabel: "flowmusic_score_video"
+            });
+            return formatJsonResult({ ok: true, result: report });
+          }
+
+          const result = await executeCueSheetScore({
+            request: args,
+            ledgerPath: deps.config.jobsLedgerPath,
+            libraryPath: deps.config.libraryPath,
+            allowedOutputDir: deps.config.allowedOutputDir,
+            budget: deps.budget,
+            operationLabel: "flowmusic_score_video",
+            executeGenerate: (provider, variantReq, segmentIndex) =>
+              deps.queue.enqueue({
+                label: `score:${provider}:seg${segmentIndex}`,
+                billed: true,
+                run: async () => {
+                  const adapter = deps.registry.get(provider);
+                  return deps.sessionPool.withPage((page) => adapter.generate(page, variantReq));
+                }
+              })
+          });
+          return formatJsonResult({ ok: true, result });
+        } catch (err) {
+          return formatToolError(err, "maybe");
         }
       }
     );

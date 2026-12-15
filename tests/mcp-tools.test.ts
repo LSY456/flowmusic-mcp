@@ -11,6 +11,7 @@ describe("MCP tool registration & --no-spend filtering", () => {
 
     expect(registeredTools).toContain("flowmusic_generate");
     expect(registeredTools).toContain("flowmusic_submit");
+    expect(registeredTools).toContain("flowmusic_score_video");
     expect(registeredTools).toContain("flowmusic_job_status");
     expect(registeredTools).toContain("flowmusic_doctor");
     expect(registeredTools).toContain("flowmusic_list_providers");
@@ -44,6 +45,7 @@ describe("MCP tool registration & --no-spend filtering", () => {
     expect(registeredTools).toContain("flowmusic_library_search");
     expect(registeredTools).not.toContain("flowmusic_generate");
     expect(registeredTools).not.toContain("flowmusic_submit");
+    expect(registeredTools).not.toContain("flowmusic_score_video");
     expect(selectToolsForMode(true).every((t) => !t.spendsCredits)).toBe(true);
   });
 
