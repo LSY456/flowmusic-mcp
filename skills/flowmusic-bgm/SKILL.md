@@ -17,6 +17,8 @@ Use this skill whenever an agent generates background music via `flowmusic-mcp` 
 
 - **`gemini-music`** (0 credits, default `estimatedCredits: 0`): Best for free BGM drafts and rapid iteration. Note that Gemini often produces ~60s tracks regardless of `durationSeconds`; pass `fitDuration: true` with `durationSeconds` to trim and fade out cleanly using local `ffmpeg`.
 - **`flowmusic`** (5 credits/track): Best for higher-precision styling, WAV output (`format: "wav"`), and built-in track history (`flowmusic_list_tracks`).
+- **`auto`** (`tier: "draft" | "studio"`): Pre-submit policy router (never retries or switches providers after spend). Defaults to free `gemini-music` for `draft` and routes to `flowmusic` for `studio` / WAV when within `FLOW_MUSIC_MAX_CREDITS`.
+- **Multi-scene videos**: Use `flowmusic_score_video` (always with `dryRun: true` first) to combine local library reuse + generated cues into one `acrossfade`-stitched track.
 
 ## Standard End-to-End Flow
 

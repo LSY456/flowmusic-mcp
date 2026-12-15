@@ -16,6 +16,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Auto-indexes generated, downloaded, and listed tracks with automatic style/instrument tagging and mix usage tracking.
   - `flowmusic library list | search <query> | tag <trackId> | sync` CLI commands for offline zero-credit reuse (with Chinese/English synonym expansion and ledger/remote sync).
   - `flowmusic_library_search` read-only MCP tool (registered in both normal and `--no-spend` modes) + updated `flowmusic-bgm` Agent Skill to check local assets before spending credits.
+- **M3 Strategy Router & Multi-Scene Cue Sheet**:
+  - `--provider auto` + `--tier draft|studio` (`src/core/router.ts`): pre-submit routing by tier, format (WAV), and remaining budget (never auto-retries or switches providers after a spend attempt).
+  - `flowmusic score --plan <cue.json> --out <bgm.mp3>` CLI command & `flowmusic_score_video` MCP tool (omitted under `--no-spend`): orchestrates 1..12 video scenes with zero-credit local library reuse, up-front total budget guard, `acrossfade` stitching, and optional direct video mixing.
 
 ## [0.3.1] - 2026-12-14
 

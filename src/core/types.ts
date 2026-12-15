@@ -2,6 +2,20 @@ import type { ChargedStatus } from "./errors.js";
 
 export type ProviderId = "flowmusic" | "gemini-music";
 
+/** 允许用户传 "auto" 由前置策略路由器自动选择最优引擎 */
+export type ProviderSelection = ProviderId | "auto";
+
+/** 配乐质量/成本档位：draft 优先免费快速出样，studio 优先高质量/WAV 精修 */
+export type QualityTier = "draft" | "studio";
+
+export interface RoutingDecision {
+  requestedProvider: ProviderSelection;
+  resolvedProvider: ProviderId;
+  tier: QualityTier;
+  estimatedCreditsPerTrack: number;
+  reason: string;
+}
+
 export type AudioFormat = "mp3" | "wav";
 
 /** 面向视频配乐的常用风格预设 */
@@ -80,6 +94,7 @@ export interface GenerateMusicRequest {
 export interface GenerateDryRunResult {
   dryRun: true;
   provider: ProviderId;
+  routing?: RoutingDecision;
   variants: number;
   estimatedCreditsPerTrack: number;
   totalEstimatedCredits: number;
@@ -112,6 +127,7 @@ export interface GeneratedTrack {
 
 export interface GenerateMusicResult {
   provider: ProviderId;
+  routing?: RoutingDecision;
   tracks: GeneratedTrack[];
   creditsUsed?: number;
   creditsRemaining?: number | null;

@@ -4,12 +4,20 @@ import { getDefaultEstimatedCredits, resolveRuntimeConfig } from "../config/env.
 import { BudgetGuard } from "../core/budget.js";
 import { buildGenerateDryRunReport, runTrackedGenerationBatch } from "../core/ledger.js";
 import { SerialTaskQueue } from "../core/queue.js";
-import type { AudioFormat, BgmPresetId, GenerateMusicRequest, ProviderId } from "../core/types.js";
+import { resolveProviderRoute } from "../core/router.js";
+import type {
+  AudioFormat,
+  BgmPresetId,
+  GenerateMusicRequest,
+  ProviderSelection,
+  QualityTier
+} from "../core/types.js";
 import { probeVideoMetadata } from "../core/video.js";
 import { createDefaultRegistry } from "../mcp/server.js";
 
 export async function runGenerateCommand(options: {
-  provider: ProviderId;
+  provider: ProviderSelection;
+  tier?: QualityTier;
   prompt: string;
   title?: string;
   bgmPreset?: BgmPresetId;
@@ -40,9 +48,21 @@ export async function runGenerateCommand(options: {
   });
   const queue = new SerialTaskQueue();
   const registry = createDefaultRegistry();
-  const adapter = registry.get(options.provider);
+  const route = resolveProviderRoute({
+    provider: options.provider,
+    tier: options.tier,
+    format: options.format,
+    outputPath: options.out,
+    variants: options.variants,
+    maxCredits: config.maxCredits,
+    noSpend: config.noSpend,
+    estimatedCreditsOverride: options.estimatedCredits
+  });
+  const resolvedProvider = route.resolvedProvider;
+  const adapter = registry.get(resolvedProvider);
 
-  const estimatedCredits = options.estimatedCredits ?? getDefaultEstimatedCredits(options.provider);
+  const estimatedCredits =
+    options.estimatedCredits ?? route.estimatedCreditsPerTrack ?? getDefaultEstimatedCredits(resolvedProvider);
   let resolvedDuration = options.duration;
   let resolvedFitDuration = options.fitDuration;
   if (options.matchVideo) {
@@ -52,7 +72,7 @@ export async function runGenerateCommand(options: {
   }
 
   const request: GenerateMusicRequest = {
-    provider: options.provider,
+    provider: resolvedProvider,
     prompt: options.prompt,
     title: options.title,
     bgmPreset: options.bgmPreset,
@@ -77,8 +97,11 @@ export async function runGenerateCommand(options: {
       budget,
       request,
       estimatedCredits,
-      operationLabel: `cli_generate:${options.provider}`
+      operationLabel: `cli_generate:${resolvedProvider}`
     });
+    if (options.provider === "auto" || options.tier) {
+      preview.routing = route;
+    }
     process.stdout.write(`${JSON.stringify(preview, null, 2)}\n`);
     return;
   }
@@ -90,10 +113,10 @@ export async function runGenerateCommand(options: {
     budget,
     request,
     estimatedCredits,
-    operationLabel: `cli_generate:${options.provider}`,
+    operationLabel: `cli_generate:${resolvedProvider}`,
     executeVariant: (variantRequest, variantIndex) =>
       queue.enqueue({
-        label: `generate:${options.provider}:v${variantIndex}`,
+        label: `generate:${resolvedProvider}:v${variantIndex}`,
         billed: true,
         run: async () => {
           const session = await launchPersistentBrowser({
@@ -112,6 +135,10 @@ export async function runGenerateCommand(options: {
         }
       })
   });
+
+  if (options.provider === "auto" || options.tier) {
+    result.routing = route;
+  }
 
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

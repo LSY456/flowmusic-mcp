@@ -247,6 +247,7 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
 | `flowmusic_library_search` | No | `readOnlyHint: true` | Search local reusable BGM asset library (`~/.flowmusic-mcp/library.json`) by mood/tags/duration |
 | `flowmusic_generate` | Yes | `destructiveHint: true` | Synchronous generation (+ `dryRun`, `variants`, `fitDuration`, `targetLufs`, progress) |
 | `flowmusic_submit` | Yes | `destructiveHint: true` | Async submission returning `jobId` immediately to prevent client timeouts |
+| `flowmusic_score_video` | Yes | `destructiveHint: true` | Multi-scene Cue Sheet (1..12 scenes) with local reuse, `auto` routing, total budget check, and `acrossfade` stitching |
 
 ---
 

@@ -16,6 +16,7 @@ import { runMcpCommand } from "./commands/mcp.js";
 import { runMixCommand } from "./commands/mix.js";
 import { runProbe } from "./commands/probe.js";
 import { runRecoverCommand } from "./commands/recover.js";
+import { runScoreCommand } from "./commands/score.js";
 import {
   PACKAGE_VERSION,
   parseCliNonNegativeInt,
@@ -24,13 +25,33 @@ import {
   parseCliTargetLufs
 } from "./config/env.js";
 import { isFlowMusicError } from "./core/errors.js";
-import type { AudioFormat, BgmPresetId, ProviderId } from "./core/types.js";
+import type {
+  AudioFormat,
+  BgmPresetId,
+  ProviderId,
+  ProviderSelection,
+  QualityTier
+} from "./core/types.js";
 
 function parseProvider(value: string): ProviderId {
   if (value === "flowmusic" || value === "gemini-music") {
     return value;
   }
   throw new Error(`Unsupported provider "${value}". Use "flowmusic" or "gemini-music".`);
+}
+
+function parseProviderSelection(value: string): ProviderSelection {
+  if (value === "flowmusic" || value === "gemini-music" || value === "auto") {
+    return value;
+  }
+  throw new Error(`Unsupported provider "${value}". Use "flowmusic", "gemini-music", or "auto".`);
+}
+
+function parseQualityTier(value: string): QualityTier {
+  if (value === "draft" || value === "studio") {
+    return value;
+  }
+  throw new Error(`Unsupported tier "${value}". Use "draft" or "studio".`);
 }
 
 function parseFormat(value: string): AudioFormat {
@@ -141,7 +162,13 @@ program
   .command("generate")
   .description("Generate music via Flow Music (protected by BudgetGuard, local ledger, and non-retrying serial queue)")
   .requiredOption("--prompt <text>", "Musical style/mood/instrumentation prompt")
-  .option("-p, --provider <provider>", "Target provider: flowmusic | gemini-music", parseProvider, "flowmusic")
+  .option(
+    "-p, --provider <provider>",
+    "Target provider: flowmusic | gemini-music | auto",
+    parseProviderSelection,
+    "flowmusic"
+  )
+  .option("--tier <tier>", "Quality/cost tier for --provider auto: draft (0 credits) | studio (Flow Music)", parseQualityTier)
   .option("--title <title>", "Optional track title")
   .option("--bgm-preset <preset>", "Optional video BGM preset: vlog | cinematic | upbeat | ambient", parseBgmPreset)
   .option("--duration <seconds>", "Optional target track duration in seconds", (v) =>
@@ -174,7 +201,8 @@ program
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
   .action(
     async (opts: {
-      provider: ProviderId;
+      provider: ProviderSelection;
+      tier?: QualityTier;
       prompt: string;
       title?: string;
       bgmPreset?: BgmPresetId;
@@ -197,6 +225,7 @@ program
     }) => {
       await runGenerateCommand({
         provider: opts.provider,
+        tier: opts.tier,
         prompt: opts.prompt,
         title: opts.title,
         bgmPreset: opts.bgmPreset,
@@ -455,6 +484,71 @@ libraryCmd
         remote: opts.remote,
         provider: opts.provider,
         limit: opts.limit,
+        headed: opts.headed,
+        userDataDir: opts.userDataDir
+      });
+    }
+  );
+
+program
+  .command("score")
+  .description("Orchestrate a multi-scene Cue Sheet into one seamlessly crossfaded BGM track (with local library reuse & up-front budget check)")
+  .requiredOption("--plan <file>", "Path to JSON cue sheet plan file")
+  .requiredOption("-o, --out <file>", "Destination stitched audio file path (.mp3 or .wav)")
+  .option("-p, --provider <provider>", "Default provider for generated segments: auto | flowmusic | gemini-music", parseProviderSelection)
+  .option("--tier <tier>", "Default quality tier when provider is auto: draft | studio", parseQualityTier)
+  .option("--crossfade <seconds>", "Crossfade duration between adjacent scenes in seconds (0..5, default 1.5)", (v) =>
+    parseCliNonNegativeNumber(v, "--crossfade")
+  )
+  .option(
+    "--target-lufs <lufs>",
+    "Normalize final stitched score loudness to target LUFS (-40..-5, e.g. --target-lufs=-20)",
+    (v) => parseCliTargetLufs(v, "--target-lufs")
+  )
+  .option("-f, --format <format>", "Audio format: mp3 | wav", parseFormat)
+  .option("--no-reuse-local", "Skip zero-credit local library reuse and generate all non-local segments fresh")
+  .option("--video <file>", "Optional input video to mix the final stitched score into")
+  .option("--video-out <file>", "Output video path when --video is provided")
+  .option("--replace-audio", "Mute original video audio when mixing with --video", false)
+  .option("--no-duck", "Disable automatic sidechain ducking when mixing with --video")
+  .option("--dry-run", "Preview routing, local reuse hits, and total budget without launching browser or spending", false)
+  .option("--no-spend", "Block credit-spending execution")
+  .option("--headed", "Show browser window during generation", false)
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .action(
+    async (opts: {
+      plan: string;
+      out: string;
+      provider?: ProviderSelection;
+      tier?: QualityTier;
+      crossfade?: number;
+      targetLufs?: number;
+      format?: AudioFormat;
+      reuseLocal: boolean;
+      video?: string;
+      videoOut?: string;
+      replaceAudio: boolean;
+      duck: boolean;
+      dryRun: boolean;
+      spend: boolean;
+      headed: boolean;
+      userDataDir?: string;
+    }) => {
+      await runScoreCommand({
+        plan: opts.plan,
+        out: opts.out,
+        provider: opts.provider,
+        tier: opts.tier,
+        crossfade: opts.crossfade,
+        targetLufs: opts.targetLufs,
+        format: opts.format,
+        reuseLocal: opts.reuseLocal,
+        video: opts.video,
+        videoOut: opts.videoOut,
+        replaceAudio: opts.replaceAudio,
+        duck: opts.duck,
+        dryRun: opts.dryRun,
+        noSpend: opts.spend === false,
         headed: opts.headed,
         userDataDir: opts.userDataDir
       });

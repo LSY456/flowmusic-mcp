@@ -2,6 +2,8 @@ import { z } from "zod";
 import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK, getDefaultEstimatedCredits } from "../config/env.js";
 
 export const ProviderIdSchema = z.enum(["flowmusic", "gemini-music"]);
+export const ProviderSelectionSchema = z.enum(["flowmusic", "gemini-music", "auto"]);
+export const QualityTierSchema = z.enum(["draft", "studio"]);
 export const AudioFormatSchema = z.enum(["mp3", "wav"]);
 export const BgmPresetSchema = z.enum(["vlog", "cinematic", "upbeat", "ambient"]);
 
@@ -46,7 +48,12 @@ export const RecoverInputShape = {
 };
 
 export const GenerateMusicInputShape = {
-  provider: ProviderIdSchema.default("flowmusic").describe("Target music provider: flowmusic or gemini-music"),
+  provider: ProviderSelectionSchema.default("flowmusic").describe(
+    "Target music provider: flowmusic, gemini-music, or auto (pre-submit routing by tier/format/budget)"
+  ),
+  tier: QualityTierSchema.optional().describe(
+    "Optional quality/cost tier for provider='auto': draft (0 credits gemini-music) or studio (Flow Music)"
+  ),
   prompt: z.string().min(1).max(2000).describe("Music generation prompt describing style, mood, instruments, and tempo"),
   title: z.string().min(1).max(120).optional().describe("Optional track title"),
   bgmPreset: BgmPresetSchema.optional().describe("Optional video BGM preset: vlog, cinematic, upbeat, or ambient"),
@@ -177,8 +184,74 @@ export const LibrarySearchInputShape = {
   limit: z.number().int().min(1).max(50).default(10).describe("Maximum number of matching tracks to return")
 };
 
-export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape).transform((val) => ({
-  ...val,
-  estimatedCredits: val.estimatedCredits ?? getDefaultEstimatedCredits(val.provider)
-}));
+export const CueSegmentInputSchema = z.object({
+  id: z.string().min(1).max(64).optional().describe("Optional scene segment ID"),
+  title: z.string().min(1).max(120).optional().describe("Optional scene segment title"),
+  prompt: z.string().max(2000).optional().describe("Musical prompt for this scene (required unless audioPath is set)"),
+  durationSeconds: z.number().min(1).max(600).describe("Target scene duration in seconds (1..600)"),
+  bgmPreset: BgmPresetSchema.optional().describe("Optional BGM preset for this scene"),
+  instrumental: z.boolean().optional().describe("Whether to request instrumental-only output for this scene"),
+  provider: ProviderSelectionSchema.optional().describe("Optional per-segment provider override"),
+  tier: QualityTierSchema.optional().describe("Optional per-segment quality tier override"),
+  reuseLocal: z
+    .boolean()
+    .optional()
+    .describe("Check local BGM library for zero-credit reuse before generating (default true)"),
+  audioPath: z.string().min(1).optional().describe("Optional existing local audio file to reuse directly (0 credits)")
+});
+
+export const ScoreVideoInputShape = {
+  segments: z
+    .array(CueSegmentInputSchema)
+    .min(1)
+    .max(12)
+    .describe("Ordered list of 1..12 video scene music cues to reuse or generate and stitch"),
+  outputPath: z.string().min(1).describe("Destination local file path for the final stitched score (.mp3 or .wav)"),
+  crossfadeSeconds: z
+    .number()
+    .min(0)
+    .max(5)
+    .optional()
+    .describe("Crossfade duration between adjacent scenes in seconds (default 1.5)"),
+  targetLufs: z
+    .number()
+    .min(-40)
+    .max(-5)
+    .optional()
+    .describe("Optional loudness normalization target LUFS for the final stitched score (-40..-5)"),
+  provider: ProviderSelectionSchema.default("auto").describe(
+    "Default provider for segments that need generation (default: auto)"
+  ),
+  tier: QualityTierSchema.optional().describe("Default quality tier when provider is auto: draft or studio"),
+  format: AudioFormatSchema.optional().describe("Audio format: mp3 or wav"),
+  reuseLocal: z
+    .boolean()
+    .optional()
+    .describe("Default zero-credit local library reuse flag for segments (default true)"),
+  videoPath: z.string().min(1).optional().describe("Optional local video to mix the final stitched score into"),
+  mixedVideoOutputPath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Output video path when videoPath is provided (.mp4/.mov/.mkv/.webm)"),
+  replaceAudio: z.boolean().optional().describe("Mute original video audio when mixing into videoPath"),
+  duck: z.boolean().optional().describe("Enable sidechain ducking when mixing into videoPath (default true)"),
+  dryRun: z
+    .boolean()
+    .optional()
+    .describe("Preview routing, local reuse hits, and total budget without launching browser or spending")
+};
+
+export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape).transform((val) => {
+  const defaultCredits =
+    val.provider === "auto"
+      ? val.tier === "studio" || val.format === "wav"
+        ? DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK
+        : 0
+      : getDefaultEstimatedCredits(val.provider);
+  return {
+    ...val,
+    estimatedCredits: val.estimatedCredits ?? defaultCredits
+  };
+});
 export const DownloadTrackInputSchema = z.object(DownloadTrackInputShape);
