@@ -17,7 +17,8 @@ Use this skill whenever an agent generates background music via `flowmusic-mcp` 
 
 - **`gemini-music`** (0 credits, default `estimatedCredits: 0`): Best for free BGM drafts and rapid iteration. Note that Gemini often produces ~60s tracks regardless of `durationSeconds`; pass `fitDuration: true` with `durationSeconds` to trim and fade out cleanly using local `ffmpeg`.
 - **`flowmusic`** (5 credits/track): Best for higher-precision styling, WAV output (`format: "wav"`), and built-in track history (`flowmusic_list_tracks`).
-- **`auto`** (`tier: "draft" | "studio"`): Pre-submit policy router (never retries or switches providers after spend). Defaults to free `gemini-music` for `draft` and routes to `flowmusic` for `studio` / WAV when within `FLOW_MUSIC_MAX_CREDITS`.
+- **`gemini-api`** (headless official Gemini Interactions API `/v1beta/interactions` via `GEMINI_API_KEY`): Zero browser / zero DOM drift; supports `lyria-3-clip-preview` (<=30s clips), `lyria-3.5` (multimodal `matchImagePath` or auto-extracted video frame + text), and `lyria-4` (full songs + `previousInteractionId` multi-turn editing).
+- **`auto`** (`tier: "draft" | "studio"`): Pre-submit policy router (never retries or switches providers after spend). Routes to `gemini-api` automatically when `matchImagePath` or a headless no-browser environment is detected with `GEMINI_API_KEY`; otherwise defaults to free `gemini-music` for `draft` and `flowmusic` for `studio` / WAV.
 - **Multi-scene videos**: Use `flowmusic_score_video` (always with `dryRun: true` first) to combine local library reuse + generated cues into one `acrossfade`-stitched track.
 
 ## Standard End-to-End Flow

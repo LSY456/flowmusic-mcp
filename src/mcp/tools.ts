@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import type { Page } from "playwright-core";
 import type { ProviderRegistry } from "../adapters/base.js";
 import { detectLocalBrowser } from "../browser/chrome.js";
 import type { BrowserSessionPool } from "../browser/session-pool.js";
@@ -275,6 +276,8 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           jobsLedgerPath: deps.config.jobsLedgerPath,
           libraryPath: deps.config.libraryPath,
           allowedOutputDir: deps.config.allowedOutputDir,
+          hasGeminiApiKey: Boolean(deps.config.geminiApiKey),
+          geminiApiBaseUrl: deps.config.geminiApiBaseUrl,
           browserPool: deps.sessionPool.getStatus(),
           noSpend: deps.config.noSpend,
           maxCredits: deps.config.maxCredits
@@ -521,7 +524,10 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           const result = await deps.queue.enqueue({
             label: `download:${args.provider}:${args.trackId}`,
             billed: false,
-            run: async () => deps.sessionPool.withPage((page) => adapter.download(page, args))
+            run: async () =>
+              adapter.requiresBrowser === false
+                ? adapter.download(null as unknown as Page, args)
+                : deps.sessionPool.withPage((page) => adapter.download(page, args))
           });
           if (needsPostProcess) {
             const fitted = await fitAudioDurationWithFfmpeg({
@@ -653,6 +659,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       },
       async (args, extra) => {
         try {
+          const localBrowser = detectLocalBrowser(deps.config.chromePath);
           const route = resolveProviderRoute({
             provider: args.provider,
             tier: args.tier,
@@ -661,7 +668,10 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             variants: args.variants,
             maxCredits: deps.config.maxCredits,
             noSpend: deps.config.noSpend,
-            estimatedCreditsOverride: args.estimatedCredits
+            estimatedCreditsOverride: args.estimatedCredits,
+            hasGeminiApiKey: Boolean(deps.config.geminiApiKey),
+            hasLocalBrowser: Boolean(localBrowser),
+            hasImageReference: Boolean(args.matchImagePath)
           });
           const resolvedProvider = route.resolvedProvider;
           const adapter = deps.registry.get(resolvedProvider);
@@ -712,7 +722,10 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               const variantResult = await deps.queue.enqueue({
                 label: `generate:${resolvedProvider}:v${variantIndex}`,
                 billed: true,
-                run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
+                run: async () =>
+                  adapter.requiresBrowser === false
+                    ? adapter.generate(null as unknown as Page, variantRequest)
+                    : deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
               });
               await trySendProgress(
                 extra,
@@ -746,6 +759,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       },
       async (args) => {
         try {
+          const localBrowser = detectLocalBrowser(deps.config.chromePath);
           const route = resolveProviderRoute({
             provider: args.provider,
             tier: args.tier,
@@ -754,7 +768,10 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             variants: args.variants,
             maxCredits: deps.config.maxCredits,
             noSpend: deps.config.noSpend,
-            estimatedCreditsOverride: args.estimatedCredits
+            estimatedCreditsOverride: args.estimatedCredits,
+            hasGeminiApiKey: Boolean(deps.config.geminiApiKey),
+            hasLocalBrowser: Boolean(localBrowser),
+            hasImageReference: Boolean(args.matchImagePath)
           });
           const resolvedProvider = route.resolvedProvider;
           const adapter = deps.registry.get(resolvedProvider);
@@ -803,7 +820,10 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               const variantResult = await deps.queue.enqueue({
                 label: `submit:${resolvedProvider}:${job.jobId.slice(0, 8)}:v${variantIndex}`,
                 billed: true,
-                run: async () => deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
+                run: async () =>
+                  adapter.requiresBrowser === false
+                    ? adapter.generate(null as unknown as Page, variantRequest)
+                    : deps.sessionPool.withPage((page) => adapter.generate(page, variantRequest))
               });
               deps.jobStore.markRunning(job.jobId, variantIndex);
               return variantResult;
@@ -873,6 +893,9 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
                 billed: true,
                 run: async () => {
                   const adapter = deps.registry.get(provider);
+                  if (adapter.requiresBrowser === false) {
+                    return adapter.generate(null as unknown as Page, variantReq);
+                  }
                   return deps.sessionPool.withPage((page) => adapter.generate(page, variantReq));
                 }
               })

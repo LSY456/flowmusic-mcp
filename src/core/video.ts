@@ -9,6 +9,122 @@ const execFileAsync = promisify(execFile);
 
 const ALLOWED_VIDEO_EXTENSIONS = new Set([".mp4", ".mov", ".mkv", ".webm"]);
 
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp"
+};
+
+/** 多模态参考图大小上限（15 MB），避免 base64 请求体过大触发网关拒绝 */
+const MAX_REFERENCE_IMAGE_BYTES = 15 * 1024 * 1024;
+
+/**
+ * 读取并校验本地参考图片（.jpg/.jpeg/.png/.webp），返回 base64 编码与 MIME 类型。
+ */
+export function readImageFileAsBase64(imagePath: string): {
+  resolvedPath: string;
+  mimeType: string;
+  data: string;
+} {
+  const resolvedPath = path.resolve(imagePath);
+  const ext = path.extname(resolvedPath).toLowerCase();
+  const mimeType = IMAGE_MIME_BY_EXT[ext];
+
+  if (!mimeType) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Image file "${imagePath}" must use a supported extension (${Object.keys(IMAGE_MIME_BY_EXT).join(", ")}).`,
+      charged: "no",
+      next_action: "Pass a .jpg, .jpeg, .png, or .webp reference image to --match-image."
+    });
+  }
+
+  if (!fs.existsSync(resolvedPath)) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Reference image file does not exist: ${resolvedPath}`,
+      charged: "no",
+      next_action: "Verify the --match-image / matchImagePath file path and retry."
+    });
+  }
+
+  const stat = fs.statSync(resolvedPath);
+  if (stat.size <= 0 || stat.size > MAX_REFERENCE_IMAGE_BYTES) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Reference image "${resolvedPath}" size (${stat.size} bytes) must be between 1B and 15MB.`,
+      charged: "no",
+      next_action: "Resize or compress the reference image below 15MB."
+    });
+  }
+
+  const data = fs.readFileSync(resolvedPath).toString("base64");
+  return { resolvedPath, mimeType, data };
+}
+
+/**
+ * 使用本机 ffmpeg 从视频中提取一帧代表画面并转为 JPEG base64，供多模态 Lyria 看视频生曲。
+ * 若本机未安装 ffmpeg 或提取失败，静默返回 null，不阻断纯文本生成流程。
+ */
+export async function extractVideoFrameBase64(
+  videoPath: string,
+  ffmpegPath?: string
+): Promise<{ mimeType: "image/jpeg"; data: string } | null> {
+  const resolvedVideo = path.resolve(videoPath);
+  if (!fs.existsSync(resolvedVideo)) {
+    return null;
+  }
+
+  let ffmpegBin = ffmpegPath?.trim() || process.env.FLOW_MUSIC_FFMPEG_PATH?.trim() || "ffmpeg";
+  const osTmp = path.dirname(resolvedVideo);
+  const tempFramePath = path.join(osTmp, `.flowmusic-frame-${process.pid}-${Date.now()}.jpg`);
+
+  try {
+    await execFileAsync(
+      ffmpegBin,
+      [
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        "0.5",
+        "-i",
+        resolvedVideo,
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale='min(768,iw)':-2",
+        "-q:v",
+        "4",
+        tempFramePath
+      ],
+      { timeout: 15_000, windowsHide: true }
+    );
+    if (!fs.existsSync(tempFramePath)) {
+      return null;
+    }
+    const buf = fs.readFileSync(tempFramePath);
+    if (buf.length === 0) {
+      return null;
+    }
+    return {
+      mimeType: "image/jpeg",
+      data: buf.toString("base64")
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      if (fs.existsSync(tempFramePath)) {
+        fs.unlinkSync(tempFramePath);
+      }
+    } catch {
+      // 忽略临时抽帧文件清理异常
+    }
+  }
+}
+
 export interface VideoMetadata {
   videoPath: string;
   durationSeconds: number;

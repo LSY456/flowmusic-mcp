@@ -1,4 +1,5 @@
 import readline from "node:readline";
+import type { Page } from "playwright-core";
 import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
@@ -33,8 +34,15 @@ function waitForEnterOrContextClose(
 
 export async function runAuthLogin(options: { provider: ProviderId; userDataDir?: string }): Promise<void> {
   const config = resolveRuntimeConfig({ userDataDir: options.userDataDir });
-  const registry = createDefaultRegistry();
+  const registry = createDefaultRegistry(config);
   const adapter = registry.get(options.provider);
+
+  if (adapter.requiresBrowser === false) {
+    process.stdout.write(
+      `[auth login] Provider "${options.provider}" uses GEMINI_API_KEY (headless REST) and does not require a browser login.\n`
+    );
+    return;
+  }
 
   process.stdout.write(
     `[auth login] Launching local browser for ${adapter.descriptor.name} (${adapter.descriptor.baseUrl})\n` +
@@ -66,8 +74,14 @@ export async function runAuthStatus(options: {
   userDataDir?: string;
 }): Promise<void> {
   const config = resolveRuntimeConfig({ userDataDir: options.userDataDir });
-  const registry = createDefaultRegistry();
+  const registry = createDefaultRegistry(config);
   const adapter = registry.get(options.provider);
+
+  if (adapter.requiresBrowser === false) {
+    const status = await adapter.checkAuth(null as unknown as Page);
+    process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+    return;
+  }
 
   const session = await launchPersistentBrowser({
     userDataDir: config.userDataDir,

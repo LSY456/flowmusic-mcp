@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ProviderRegistry } from "../adapters/base.js";
 import { FlowMusicAdapter } from "../adapters/flowmusic.js";
+import { GeminiApiAdapter } from "../adapters/gemini-api.js";
 import { GeminiMusicAdapter } from "../adapters/gemini-music.js";
 import { createBrowserSessionPool, type BrowserSessionPool } from "../browser/session-pool.js";
 import { PACKAGE_VERSION, type RuntimeConfig } from "../config/env.js";
@@ -21,10 +22,21 @@ export interface FlowMusicServerBundle {
   close: () => Promise<void>;
 }
 
-export function createDefaultRegistry(): ProviderRegistry {
+export function createDefaultRegistry(config?: Pick<RuntimeConfig, "geminiApiKey" | "geminiApiBaseUrl" | "proxy">): ProviderRegistry {
   const registry = new ProviderRegistry();
   registry.register(new FlowMusicAdapter());
   registry.register(new GeminiMusicAdapter());
+  registry.register(
+    new GeminiApiAdapter(
+      config
+        ? {
+            apiKey: config.geminiApiKey,
+            baseUrl: config.geminiApiBaseUrl,
+            proxy: config.proxy
+          }
+        : {}
+    )
+  );
   return registry;
 }
 
@@ -39,7 +51,7 @@ export function createFlowMusicMcpServer(config: RuntimeConfig): FlowMusicServer
     maxCredits: config.maxCredits
   });
   const queue = new SerialTaskQueue();
-  const registry = createDefaultRegistry();
+  const registry = createDefaultRegistry(config);
   const jobStore = createAsyncJobStore();
   const sessionPool = createBrowserSessionPool({
     idleTtlMs: config.browserIdleTtlMs,

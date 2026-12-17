@@ -274,6 +274,9 @@ The repository and release tarball ship [`plugin.json`](./plugin.json), [`mcp_co
 | `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` | Optional sandbox root directory for local audio writes | Unrestricted |
 | `FLOW_MUSIC_MAX_CREDITS` | Max estimated credits allowed per command/call | `10` |
 | `FLOW_MUSIC_NO_SPEND` | Set to `1` / `true` to disable all credit-spending tools | `false` |
+| `GEMINI_API_KEY` | Optional Google AI Studio API key for headless `gemini-api` Lyria (`FLOW_MUSIC_GEMINI_API_KEY` overrides) | None |
+| `FLOW_MUSIC_LIBRARY_PATH` | Local reusable BGM asset library JSON path | `~/.flowmusic-mcp/library.json` |
+| `FLOW_MUSIC_MCP_TOKEN` | Optional Bearer token for `flowmusic mcp --http` | None |
 
 ---
 

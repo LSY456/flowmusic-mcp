@@ -29,23 +29,31 @@ import { isFlowMusicError } from "./core/errors.js";
 import type {
   AudioFormat,
   BgmPresetId,
+  LyriaApiModelId,
   ProviderId,
   ProviderSelection,
   QualityTier
 } from "./core/types.js";
 
 function parseProvider(value: string): ProviderId {
-  if (value === "flowmusic" || value === "gemini-music") {
+  if (value === "flowmusic" || value === "gemini-music" || value === "gemini-api") {
     return value;
   }
-  throw new Error(`Unsupported provider "${value}". Use "flowmusic" or "gemini-music".`);
+  throw new Error(`Unsupported provider "${value}". Use "flowmusic", "gemini-music", or "gemini-api".`);
 }
 
 function parseProviderSelection(value: string): ProviderSelection {
-  if (value === "flowmusic" || value === "gemini-music" || value === "auto") {
+  if (value === "flowmusic" || value === "gemini-music" || value === "gemini-api" || value === "auto") {
     return value;
   }
-  throw new Error(`Unsupported provider "${value}". Use "flowmusic", "gemini-music", or "auto".`);
+  throw new Error(`Unsupported provider "${value}". Use "flowmusic", "gemini-music", "gemini-api", or "auto".`);
+}
+
+function parseLyriaApiModel(value: string): LyriaApiModelId {
+  if (value === "lyria-3-clip-preview" || value === "lyria-3.5" || value === "lyria-4") {
+    return value;
+  }
+  throw new Error(`Unsupported API model "${value}". Use "lyria-3-clip-preview", "lyria-3.5", or "lyria-4".`);
 }
 
 function parseQualityTier(value: string): QualityTier {
@@ -165,11 +173,13 @@ program
   .requiredOption("--prompt <text>", "Musical style/mood/instrumentation prompt")
   .option(
     "-p, --provider <provider>",
-    "Target provider: flowmusic | gemini-music | auto",
+    "Target provider: flowmusic | gemini-music | gemini-api | auto",
     parseProviderSelection,
     "flowmusic"
   )
   .option("--tier <tier>", "Quality/cost tier for --provider auto: draft (0 credits) | studio (Flow Music)", parseQualityTier)
+  .option("--api-model <model>", "Official Gemini API Lyria model: lyria-3-clip-preview | lyria-3.5 | lyria-4", parseLyriaApiModel)
+  .option("--previous-interaction-id <id>", "Previous Gemini API interaction ID for multi-turn track editing (lyria-4)")
   .option("--title <title>", "Optional track title")
   .option("--bgm-preset <preset>", "Optional video BGM preset: vlog | cinematic | upbeat | ambient", parseBgmPreset)
   .option("--duration <seconds>", "Optional target track duration in seconds", (v) =>
@@ -177,6 +187,7 @@ program
   )
   .option("--fit-duration", "Trim and fade out downloaded audio to exact --duration using local ffmpeg", false)
   .option("--match-video <file>", "Inspect local video duration via ffprobe and auto-fit audio to match it")
+  .option("--match-image <file>", "Pass a local reference image (.jpg/.png/.webp) for multimodal BGM generation on gemini-api")
   .option("--seamless-loop", "Create a tail-to-head crossfaded seamless loop (ideal for live wallpapers & 3D loops)", false)
   .option("--loop-crossfade", "Loop and crossfade short tracks to reach a longer target duration", false)
   .option(
@@ -210,6 +221,9 @@ program
       duration?: number;
       fitDuration: boolean;
       matchVideo?: string;
+      matchImage?: string;
+      apiModel?: LyriaApiModelId;
+      previousInteractionId?: string;
       seamlessLoop: boolean;
       loopCrossfade: boolean;
       targetLufs?: number;
@@ -233,6 +247,9 @@ program
         duration: opts.duration,
         fitDuration: opts.fitDuration,
         matchVideo: opts.matchVideo,
+        matchImage: opts.matchImage,
+        apiModel: opts.apiModel,
+        previousInteractionId: opts.previousInteractionId,
         seamlessLoop: opts.seamlessLoop,
         loopCrossfade: opts.loopCrossfade,
         targetLufs: opts.targetLufs,

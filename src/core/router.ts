@@ -17,6 +17,12 @@ export interface ResolveProviderRouteOptions {
   maxCredits: number;
   noSpend?: boolean;
   estimatedCreditsOverride?: number;
+  /** 是否配置了官方 GEMINI_API_KEY（支持无头环境与多模态看图生曲自动路由） */
+  hasGeminiApiKey?: boolean;
+  /** 本机是否检测到 Chrome/Edge（为 false 且有 API Key 时自动切换至无头 gemini-api） */
+  hasLocalBrowser?: boolean;
+  /** 是否携带了参考图片（--match-image，仅官方 gemini-api lyria-3.5 / clip 原生支持） */
+  hasImageReference?: boolean;
 }
 
 function wantsWavOutput(format?: AudioFormat, outputPath?: string): boolean {
@@ -45,7 +51,7 @@ export function resolveProviderRoute(options: ResolveProviderRouteOptions): Rout
 
   if (options.provider !== "auto") {
     const resolvedTier: QualityTier =
-      options.tier ?? (options.provider === "flowmusic" ? "studio" : "draft");
+      options.tier ?? (options.provider === "gemini-music" ? "draft" : "studio");
     const estimatedCreditsPerTrack =
       options.estimatedCreditsOverride ?? getDefaultEstimatedCredits(options.provider);
 
@@ -55,6 +61,31 @@ export function resolveProviderRoute(options: ResolveProviderRouteOptions): Rout
       tier: resolvedTier,
       estimatedCreditsPerTrack,
       reason: `Explicit provider "${options.provider}" selected.`
+    };
+  }
+
+  // 多模态看图生曲或无浏览器无头环境下，若已配置 GEMINI_API_KEY 且预算允许，优先路由至官方无头 gemini-api
+  const apiCreditsPerTrack =
+    options.estimatedCreditsOverride ?? getDefaultEstimatedCredits("gemini-api");
+  const canAffordApi = !options.noSpend && apiCreditsPerTrack * variants <= options.maxCredits;
+
+  if (options.hasImageReference && options.hasGeminiApiKey && canAffordApi) {
+    return {
+      requestedProvider: "auto",
+      resolvedProvider: "gemini-api",
+      tier: options.tier ?? "studio",
+      estimatedCreditsPerTrack: apiCreditsPerTrack,
+      reason: 'Auto router selected headless "gemini-api" because --match-image multimodal input and GEMINI_API_KEY are present.'
+    };
+  }
+
+  if (options.hasLocalBrowser === false && options.hasGeminiApiKey && canAffordApi) {
+    return {
+      requestedProvider: "auto",
+      resolvedProvider: "gemini-api",
+      tier: options.tier ?? "studio",
+      estimatedCreditsPerTrack: apiCreditsPerTrack,
+      reason: 'Auto router selected headless "gemini-api" because no local Chrome/Edge was found and GEMINI_API_KEY is configured.'
     };
   }
 

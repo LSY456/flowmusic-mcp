@@ -1,6 +1,9 @@
 import type { ChargedStatus } from "./errors.js";
 
-export type ProviderId = "flowmusic" | "gemini-music";
+export type ProviderId = "flowmusic" | "gemini-music" | "gemini-api";
+
+/** 官方 Gemini Interactions API 支持的 Lyria 音乐模型 */
+export type LyriaApiModelId = "lyria-3-clip-preview" | "lyria-3.5" | "lyria-4";
 
 /** 允许用户传 "auto" 由前置策略路由器自动选择最优引擎 */
 export type ProviderSelection = ProviderId | "auto";
@@ -26,6 +29,7 @@ export interface ProviderDescriptor {
   name: string;
   baseUrl: string;
   protocolReady: boolean;
+  requiresBrowser?: boolean;
   notes: string;
 }
 
@@ -73,6 +77,12 @@ export interface GenerateMusicRequest {
   fitDuration?: boolean;
   /** 可选：读取本地视频文件真实时长并自动作为目标时长对齐（配合本机 ffprobe/ffmpeg） */
   matchVideoPath?: string;
+  /** 可选：读取本地参考图片（.jpg/.png/.webp）输入给支持多模态的官方 Lyria 模型贴合画面配乐 */
+  matchImagePath?: string;
+  /** 可选：指定官方 Gemini API 的 Lyria 模型（lyria-3-clip-preview | lyria-3.5 | lyria-4） */
+  apiModel?: LyriaApiModelId;
+  /** 可选：官方 Gemini Interactions API 多轮改曲引用的上一次 interaction ID */
+  previousInteractionId?: string;
   /** 可选：启用首尾交叉淡化无缝循环（专为动态壁纸与 3D 摇摆动图消除循环接缝） */
   seamlessLoop?: boolean;
   /** 可选：当原曲短于目标时长时，通过交叉淡化循环平滑延展至目标时长 */
@@ -104,6 +114,9 @@ export interface GenerateDryRunResult {
   durationSeconds?: number;
   fitDuration: boolean;
   matchVideoPath?: string;
+  matchImagePath?: string;
+  apiModel?: LyriaApiModelId;
+  previousInteractionId?: string;
   seamlessLoop?: boolean;
   loopCrossfade?: boolean;
   targetLufs?: number;

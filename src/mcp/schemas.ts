@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK, getDefaultEstimatedCredits } from "../config/env.js";
 
-export const ProviderIdSchema = z.enum(["flowmusic", "gemini-music"]);
-export const ProviderSelectionSchema = z.enum(["flowmusic", "gemini-music", "auto"]);
+export const ProviderIdSchema = z.enum(["flowmusic", "gemini-music", "gemini-api"]);
+export const ProviderSelectionSchema = z.enum(["flowmusic", "gemini-music", "gemini-api", "auto"]);
 export const QualityTierSchema = z.enum(["draft", "studio"]);
+export const LyriaApiModelSchema = z.enum(["lyria-3-clip-preview", "lyria-3.5", "lyria-4"]);
 export const AudioFormatSchema = z.enum(["mp3", "wav"]);
 export const BgmPresetSchema = z.enum(["vlog", "cinematic", "upbeat", "ambient"]);
 
@@ -67,6 +68,19 @@ export const GenerateMusicInputShape = {
     .min(1)
     .optional()
     .describe("Optional local video path: auto-probe its duration via ffprobe and enable fitDuration"),
+  matchImagePath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional local reference image (.jpg/.png/.webp) for multimodal image-to-music via official gemini-api"),
+  apiModel: LyriaApiModelSchema.optional().describe(
+    "Optional official Gemini API Lyria model when provider is gemini-api: lyria-3-clip-preview, lyria-3.5, or lyria-4"
+  ),
+  previousInteractionId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional previous interaction ID for multi-turn track editing on official gemini-api (lyria-4)"),
   seamlessLoop: z
     .boolean()
     .optional()

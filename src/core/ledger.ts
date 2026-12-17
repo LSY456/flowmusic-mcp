@@ -27,6 +27,7 @@ import type {
   RecoverCandidate,
   TrackSummary
 } from "./types.js";
+import { readImageFileAsBase64 } from "./video.js";
 
 /** 远端记录与本地提交时间的容错窗口，用于匹配提交前已中断的生成任务 */
 const RECOVERY_EARLIEST_OFFSET_MS = 30_000;
@@ -306,6 +307,18 @@ function validateGenerationPreconditions(options: {
 
   validateAudioOutputTarget(options.request, options.allowedOutputDir);
 
+  if (options.request.matchImagePath) {
+    readImageFileAsBase64(options.request.matchImagePath);
+    if (options.request.apiModel === "lyria-4") {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: 'Official model "lyria-4" does not support --match-image; use "lyria-3.5" or "lyria-3-clip-preview".',
+        charged: "no",
+        next_action: 'Change --api-model to "lyria-3.5" or omit --api-model when passing --match-image.'
+      });
+    }
+  }
+
   let resolvedFfmpegPath: string | undefined;
   if (options.request.targetLufs !== undefined) {
     validateTargetLufs(options.request.targetLufs);
@@ -384,6 +397,9 @@ export function buildGenerateDryRunReport(options: {
     durationSeconds: options.request.durationSeconds,
     fitDuration: Boolean(options.request.fitDuration),
     ...(options.request.matchVideoPath ? { matchVideoPath: options.request.matchVideoPath } : {}),
+    ...(options.request.matchImagePath ? { matchImagePath: options.request.matchImagePath } : {}),
+    ...(options.request.apiModel ? { apiModel: options.request.apiModel } : {}),
+    ...(options.request.previousInteractionId ? { previousInteractionId: options.request.previousInteractionId } : {}),
     ...(options.request.seamlessLoop ? { seamlessLoop: true } : {}),
     ...(options.request.loopCrossfade ? { loopCrossfade: true } : {}),
     ...(options.request.targetLufs !== undefined ? { targetLufs: options.request.targetLufs } : {}),

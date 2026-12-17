@@ -1,3 +1,4 @@
+import type { Page } from "playwright-core";
 import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
@@ -49,26 +50,10 @@ export async function runDownloadCommand(options: {
     ffmpegPath = assertFfmpegAvailable();
   }
 
-  const registry = createDefaultRegistry();
+  const registry = createDefaultRegistry(config);
   const adapter = registry.get(options.provider);
 
-  const session = await launchPersistentBrowser({
-    userDataDir: config.userDataDir,
-    proxy: config.proxy,
-    chromePath: config.chromePath,
-    cdpUrl: config.cdpUrl,
-    headless: !options.headed
-  });
-
-  try {
-    const page = await resolveWorkingPage(session);
-    const result = await adapter.download(page, {
-      provider: options.provider,
-      trackId: options.trackId,
-      outputPath: options.out,
-      format: options.format
-    });
-
+  const finalizeAndPrint = async (result: Awaited<ReturnType<typeof adapter.download>>) => {
     if (needsPostProcess) {
       const fitted = await fitAudioDurationWithFfmpeg({
         audioPath: result.outputPath,
@@ -106,6 +91,36 @@ export async function runDownloadCommand(options: {
     }
 
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  };
+
+  if (adapter.requiresBrowser === false) {
+    const result = await adapter.download(null as unknown as Page, {
+      provider: options.provider,
+      trackId: options.trackId,
+      outputPath: options.out,
+      format: options.format
+    });
+    await finalizeAndPrint(result);
+    return;
+  }
+
+  const session = await launchPersistentBrowser({
+    userDataDir: config.userDataDir,
+    proxy: config.proxy,
+    chromePath: config.chromePath,
+    cdpUrl: config.cdpUrl,
+    headless: !options.headed
+  });
+
+  try {
+    const page = await resolveWorkingPage(session);
+    const result = await adapter.download(page, {
+      provider: options.provider,
+      trackId: options.trackId,
+      outputPath: options.out,
+      format: options.format
+    });
+    await finalizeAndPrint(result);
   } finally {
     await session.close().catch(() => {});
   }

@@ -1,3 +1,4 @@
+import type { Page } from "playwright-core";
 import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
 import type { RuntimeConfig } from "../config/env.js";
@@ -16,19 +17,24 @@ export async function runProviderHealthChecks(options: {
   providerIds: ProviderId[];
   headed?: boolean;
 }): Promise<ProviderHealthReport[]> {
-  const registry = createDefaultRegistry();
+  const registry = createDefaultRegistry(options.config);
   const reports: ProviderHealthReport[] = [];
 
-  const session = await launchPersistentBrowser({
-    userDataDir: options.config.userDataDir,
-    proxy: options.config.proxy,
-    chromePath: options.config.chromePath,
-    cdpUrl: options.config.cdpUrl,
-    headless: !options.headed
-  });
+  const needsBrowser = options.providerIds.some(
+    (id) => registry.get(id).requiresBrowser !== false
+  );
+  const session = needsBrowser
+    ? await launchPersistentBrowser({
+        userDataDir: options.config.userDataDir,
+        proxy: options.config.proxy,
+        chromePath: options.config.chromePath,
+        cdpUrl: options.config.cdpUrl,
+        headless: !options.headed
+      })
+    : null;
 
   try {
-    const page = await resolveWorkingPage(session);
+    const page = session ? await resolveWorkingPage(session) : (null as unknown as Page);
 
     for (const providerId of options.providerIds) {
       const adapter = registry.get(providerId);
@@ -59,7 +65,9 @@ export async function runProviderHealthChecks(options: {
       }
     }
   } finally {
-    await session.close().catch(() => {});
+    if (session) {
+      await session.close().catch(() => {});
+    }
   }
 
   return reports;

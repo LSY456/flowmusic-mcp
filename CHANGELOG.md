@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Official Headless `gemini-api` Provider & Multimodal Image/Video Scoring (`v1.1`)**:
+  - `GeminiApiAdapter` (`src/adapters/gemini-api.ts`): zero-dependency REST client (with HTTP `CONNECT` proxy support) for Google's official Gemini Interactions API (`/v1beta/interactions`) supporting `lyria-3-clip-preview`, `lyria-3.5`, and `lyria-4` (including `previousInteractionId` multi-turn edits and `GET /v1beta/interactions/{id}` re-download) without launching Chrome.
+  - `--match-image <img_path>` (MCP `matchImagePath`) and automatic single-frame extraction on `--match-video` for multimodal image+text BGM generation on `lyria-3.5` / `lyria-3-clip-preview`.
+  - Updated `--provider auto` router to automatically pick `gemini-api` when `GEMINI_API_KEY` is configured alongside `--match-image` or in headless no-browser environments.
+
 ## [1.0.0] - 2026-12-17
 
 First stable release — evolves `flowmusic-mcp` from a single-track browser bridge into a full **Video-Aware BGM Orchestrator** with local asset reuse, multi-scene Cue Sheets, Streamable HTTP MCP, local web preview, and Antigravity Plugin packaging.

@@ -22,6 +22,8 @@ import type {
  */
 export interface MusicProviderAdapter {
   readonly descriptor: ProviderDescriptor;
+  /** 为 false 时表示纯 HTTP API 适配器，调用时跳过启动本地 Chrome 浏览器 */
+  readonly requiresBrowser?: boolean;
 
   /**
    * 检查当前浏览器持久化上下文是否已登录目标站点。

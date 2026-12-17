@@ -1,4 +1,5 @@
-import { launchPersistentBrowser } from "../browser/chrome.js";
+import type { Page } from "playwright-core";
+import { detectLocalBrowser, launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
 import { getDefaultEstimatedCredits, resolveRuntimeConfig } from "../config/env.js";
 import { BudgetGuard } from "../core/budget.js";
@@ -9,6 +10,7 @@ import type {
   AudioFormat,
   BgmPresetId,
   GenerateMusicRequest,
+  LyriaApiModelId,
   ProviderSelection,
   QualityTier
 } from "../core/types.js";
@@ -24,6 +26,9 @@ export async function runGenerateCommand(options: {
   duration?: number;
   fitDuration?: boolean;
   matchVideo?: string;
+  matchImage?: string;
+  apiModel?: LyriaApiModelId;
+  previousInteractionId?: string;
   seamlessLoop?: boolean;
   loopCrossfade?: boolean;
   targetLufs?: number;
@@ -47,7 +52,8 @@ export async function runGenerateCommand(options: {
     maxCredits: config.maxCredits
   });
   const queue = new SerialTaskQueue();
-  const registry = createDefaultRegistry();
+  const registry = createDefaultRegistry(config);
+  const localBrowser = detectLocalBrowser(config.chromePath);
   const route = resolveProviderRoute({
     provider: options.provider,
     tier: options.tier,
@@ -56,7 +62,10 @@ export async function runGenerateCommand(options: {
     variants: options.variants,
     maxCredits: config.maxCredits,
     noSpend: config.noSpend,
-    estimatedCreditsOverride: options.estimatedCredits
+    estimatedCreditsOverride: options.estimatedCredits,
+    hasGeminiApiKey: Boolean(config.geminiApiKey),
+    hasLocalBrowser: Boolean(localBrowser),
+    hasImageReference: Boolean(options.matchImage)
   });
   const resolvedProvider = route.resolvedProvider;
   const adapter = registry.get(resolvedProvider);
@@ -79,6 +88,9 @@ export async function runGenerateCommand(options: {
     durationSeconds: resolvedDuration,
     fitDuration: resolvedFitDuration,
     matchVideoPath: options.matchVideo,
+    matchImagePath: options.matchImage,
+    apiModel: options.apiModel,
+    previousInteractionId: options.previousInteractionId,
     seamlessLoop: options.seamlessLoop,
     loopCrossfade: options.loopCrossfade,
     targetLufs: options.targetLufs,
@@ -119,6 +131,9 @@ export async function runGenerateCommand(options: {
         label: `generate:${resolvedProvider}:v${variantIndex}`,
         billed: true,
         run: async () => {
+          if (adapter.requiresBrowser === false) {
+            return await adapter.generate(null as unknown as Page, variantRequest);
+          }
           const session = await launchPersistentBrowser({
             userDataDir: config.userDataDir,
             proxy: config.proxy,
