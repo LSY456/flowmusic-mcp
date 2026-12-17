@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-17
+
+First stable release — evolves `flowmusic-mcp` from a single-track browser bridge into a full **Video-Aware BGM Orchestrator** with local asset reuse, multi-scene Cue Sheets, Streamable HTTP MCP, local web preview, and Antigravity Plugin packaging.
+
 ### Added
 - **M1 Video-Aware Audio Engine** (zero new npm dependencies, powered by local FFmpeg `>= 5.0`):
   - `--match-video <mp4>` (MCP `matchVideoPath`) on `generate` and `download`: auto-probes local video duration via `ffprobe` and fits generated/downloaded BGM to match.

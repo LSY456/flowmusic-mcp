@@ -66,10 +66,10 @@ flowchart LR
 
 ```bash
 # Run directly via npx
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz doctor
 
 # Or install globally
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz
 ```
 
 ### Build from Source
@@ -198,7 +198,7 @@ Both `generate` and `download` return a standardized `gflowAudio` object (`audio
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz",
         "mcp"
       ],
       "env": {
@@ -219,7 +219,7 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz",
         "mcp",
         "--no-spend"
       ],

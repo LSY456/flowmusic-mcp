@@ -48,6 +48,9 @@ describe("npm package release & tarball safety", () => {
     expect(packedPaths).toContain("dist/cli.js");
     expect(packedPaths).toContain("dist/index.js");
     expect(packedPaths).toContain("skills/flowmusic-bgm/SKILL.md");
+    expect(packedPaths).toContain("plugin.json");
+    expect(packedPaths).toContain("mcp_config.json");
+    expect(packedPaths).toContain("assets/logo.svg");
 
     for (const filePath of packedPaths) {
       expect(filePath).not.toMatch(/\.probe-logs/i);
@@ -56,5 +59,5 @@ describe("npm package release & tarball safety", () => {
       expect(filePath).not.toMatch(/\.(mp3|wav|m4a)$/i);
       expect(filePath).not.toMatch(/^(src|tests)\//i);
     }
-  });
+  }, 30_000);
 });

@@ -66,10 +66,10 @@ flowchart LR
 
 ```bash
 # 免克隆直接运行
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz doctor
 
 # 或全局安装
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz
 ```
 
 ### 从源码本地构建
@@ -198,7 +198,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz",
         "mcp"
       ],
       "env": {
@@ -219,7 +219,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/flowmusic-mcp-0.3.1.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz",
         "mcp",
         "--no-spend"
       ],
