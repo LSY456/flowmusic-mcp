@@ -5,6 +5,7 @@ import type { ProviderRegistry } from "../adapters/base.js";
 import { detectLocalBrowser } from "../browser/chrome.js";
 import type { BrowserSessionPool } from "../browser/session-pool.js";
 import { getDefaultEstimatedCredits, type RuntimeConfig } from "../config/env.js";
+import { detectAudioBeats } from "../core/beats.js";
 import type { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError, isFlowMusicError, toFlowMusicError } from "../core/errors.js";
 import {
@@ -27,10 +28,11 @@ import {
 } from "../core/media.js";
 import type { SerialTaskQueue } from "../core/queue.js";
 import { resolveProviderRoute } from "../core/router.js";
-import { executeCueSheetScore, planCueSheet } from "../core/score.js";
+import { buildCueSegmentsFromClips, executeCueSheetScore, planCueSheet } from "../core/score.js";
 import { mixAudioWithVideo, probeVideoMetadata } from "../core/video.js";
 import type { AsyncJobStore } from "./jobs.js";
 import {
+  BeatsInputShape,
   CreditsInputShape,
   DoctorInputShape,
   DownloadTrackInputShape,
@@ -146,6 +148,12 @@ export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
   {
     name: "flowmusic_library_search",
     description: "Search the local reusable BGM asset library by mood, style, tags, duration, or local file availability (zero credits, check before generating).",
+    spendsCredits: false,
+    annotations: LOCAL_READONLY_ANNOTATIONS
+  },
+  {
+    name: "flowmusic_beats",
+    description: "Detect musical beat / onset timestamps and estimated BPM from a local audio file via ffmpeg for video cut synchronization (zero credits).",
     spendsCredits: false,
     annotations: LOCAL_READONLY_ANNOTATIONS
   },
@@ -647,6 +655,34 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
     registered.push(meta.name);
   }
 
+  if (enabledNames.has("flowmusic_beats")) {
+    const meta = METADATA_BY_NAME.get("flowmusic_beats")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: BeatsInputShape,
+        annotations: meta.annotations
+      },
+      async (args) => {
+        try {
+          const result = await detectAudioBeats({
+            audioPath: args.audioPath,
+            outputJsonPath: args.outputJsonPath,
+            minIntervalSeconds: args.minIntervalSeconds,
+            sensitivity: args.sensitivity,
+            maxBeats: args.maxBeats,
+            allowedOutputDir: deps.config.allowedOutputDir
+          });
+          return formatJsonResult({ ok: true, result });
+        } catch (err) {
+          return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push(meta.name);
+  }
+
   // 安全边界：--no-spend 开启时绝不注册 flowmusic_generate 与 flowmusic_submit
   if (enabledNames.has("flowmusic_generate")) {
     const meta = METADATA_BY_NAME.get("flowmusic_generate")!;
@@ -869,9 +905,32 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       },
       async (args) => {
         try {
-          if (args.dryRun) {
+          let resolvedSegments = args.segments;
+          if (!resolvedSegments || resolvedSegments.length === 0) {
+            if (!args.clipPaths || args.clipPaths.length === 0) {
+              throw new FlowMusicError({
+                code: "INVALID_CONFIG",
+                message: "Either segments or clipPaths must be provided to flowmusic_score_video.",
+                charged: "no",
+                next_action: "Pass a non-empty segments array or clipPaths array."
+              });
+            }
+            resolvedSegments = await buildCueSegmentsFromClips({
+              clipPaths: args.clipPaths,
+              prompts: args.prompts,
+              bgmPreset: args.bgmPreset,
+              instrumental: args.instrumental
+            });
+          }
+
+          const scoreRequest = {
+            ...args,
+            segments: resolvedSegments
+          };
+
+          if (scoreRequest.dryRun) {
             const report = planCueSheet({
-              request: args,
+              request: scoreRequest,
               budget: deps.budget,
               libraryPath: deps.config.libraryPath,
               allowedOutputDir: deps.config.allowedOutputDir,
@@ -881,7 +940,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           }
 
           const result = await executeCueSheetScore({
-            request: args,
+            request: scoreRequest,
             ledgerPath: deps.config.jobsLedgerPath,
             libraryPath: deps.config.libraryPath,
             allowedOutputDir: deps.config.allowedOutputDir,

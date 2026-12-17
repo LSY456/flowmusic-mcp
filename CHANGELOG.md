@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `GeminiApiAdapter` (`src/adapters/gemini-api.ts`): zero-dependency REST client (with HTTP `CONNECT` proxy support) for Google's official Gemini Interactions API (`/v1beta/interactions`) supporting `lyria-3-clip-preview`, `lyria-3.5`, and `lyria-4` (including `previousInteractionId` multi-turn edits and `GET /v1beta/interactions/{id}` re-download) without launching Chrome.
   - `--match-image <img_path>` (MCP `matchImagePath`) and automatic single-frame extraction on `--match-video` for multimodal image+text BGM generation on `lyria-3.5` / `lyria-3-clip-preview`.
   - Updated `--provider auto` router to automatically pick `gemini-api` when `GEMINI_API_KEY` is configured alongside `--match-image` or in headless no-browser environments.
+- **Multi-Clip PV Auto-Scoring & Zero-Dependency Beat Detection (`v1.2`)**:
+  - `flowmusic score --clips a.mp4,b.mp4,c.mp4 --video-out pv.mp4` (and MCP `flowmusic_score_video` `clipPaths`): auto-probes each clip's duration via `ffprobe`, builds a multi-scene Cue Sheet, stitches crossfaded BGM, concatenates heterogeneous video clips with normalized resolution, and mixes the final PV in one command.
+  - `flowmusic beats <audio> [--out beats.json]` & MCP `flowmusic_beats` (zero credits, available under `--no-spend`): pure TypeScript onset/beat & BPM detection over local `ffmpeg` PCM stream for video cut synchronization.
 
 ## [1.0.0] - 2026-12-17
 

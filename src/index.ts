@@ -6,6 +6,7 @@ export * from "./browser/chrome.js";
 export * from "./browser/sanitizer.js";
 export * from "./browser/session-pool.js";
 export * from "./config/env.js";
+export * from "./core/beats.js";
 export * from "./core/budget.js";
 export * from "./core/errors.js";
 export * from "./core/ledger.js";

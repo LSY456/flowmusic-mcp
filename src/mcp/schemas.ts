@@ -214,12 +214,54 @@ export const CueSegmentInputSchema = z.object({
   audioPath: z.string().min(1).optional().describe("Optional existing local audio file to reuse directly (0 credits)")
 });
 
+export const BeatsInputShape = {
+  audioPath: z.string().min(1).describe("Input local audio file path (.mp3/.wav/.m4a/...)"),
+  outputJsonPath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional destination .json file path to save beat markers (e.g. ./beats.json)"),
+  minIntervalSeconds: z
+    .number()
+    .min(0.1)
+    .max(5)
+    .optional()
+    .describe("Minimum interval between adjacent beats in seconds (default 0.28)"),
+  sensitivity: z
+    .number()
+    .min(0.2)
+    .max(5)
+    .optional()
+    .describe("Adaptive onset threshold sensitivity multiplier (default 1.35)"),
+  maxBeats: z
+    .number()
+    .int()
+    .min(1)
+    .max(2000)
+    .optional()
+    .describe("Optional maximum number of beat markers to return")
+};
+
 export const ScoreVideoInputShape = {
   segments: z
     .array(CueSegmentInputSchema)
     .min(1)
     .max(12)
-    .describe("Ordered list of 1..12 video scene music cues to reuse or generate and stitch"),
+    .optional()
+    .describe("Ordered list of 1..12 video scene music cues (optional if clipPaths is provided)"),
+  clipPaths: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(12)
+    .optional()
+    .describe("Optional ordered list of 1..12 local video clips to auto-probe durations and stitch into a full PV"),
+  prompts: z
+    .array(z.string().min(1))
+    .max(12)
+    .optional()
+    .describe("Optional per-clip musical prompts when clipPaths is provided"),
+  bgmPreset: BgmPresetSchema.optional().describe("Optional default BGM preset when clipPaths is provided"),
+  instrumental: z.boolean().optional().describe("Optional default instrumental flag when clipPaths is provided"),
   outputPath: z.string().min(1).describe("Destination local file path for the final stitched score (.mp3 or .wav)"),
   crossfadeSeconds: z
     .number()

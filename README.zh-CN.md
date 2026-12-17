@@ -245,6 +245,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
 | `flowmusic_download` | 否 | `destructiveHint: false` | 零积分下载已有音轨（支持裁剪、无缝循环与响度规范化） |
 | `flowmusic_mix` | 否 | `destructiveHint: false` | 零积分本地视频 + BGM（+ 可选旁白）原声替换或侧链闪避混音 |
 | `flowmusic_library_search` | 否 | `readOnlyHint: true` | 零积分检索本地可复用 BGM 资产库（`~/.flowmusic-mcp/library.json`），支持中英文同义词与标签过滤 |
+| `flowmusic_beats` | 否 | `readOnlyHint: true` | 零积分本地音频节拍点与 BPM 检测（输出 `beats.json` 供画面卡点剪辑） |
 | `flowmusic_generate` | 是 | `destructiveHint: true` | 同步生成配乐（支持 `dryRun`、`variants`、`fitDuration`、`targetLufs` 与进度通知） |
 | `flowmusic_submit` | 是 | `destructiveHint: true` | 异步提交生成并立即返回 `jobId`，彻底规避客户端超时 |
 | `flowmusic_score_video` | 是 | `destructiveHint: true` | 多场景 Cue Sheet 编排（1..12 段）：本地复用 + `auto` 路由 + 总预算前置拦截 + `acrossfade` 无缝拼接 |

@@ -22,6 +22,7 @@ describe("MCP tool registration & --no-spend filtering", () => {
     expect(registeredTools).toContain("flowmusic_download");
     expect(registeredTools).toContain("flowmusic_mix");
     expect(registeredTools).toContain("flowmusic_library_search");
+    expect(registeredTools).toContain("flowmusic_beats");
   });
 
   it("omits all credit-spending tools while keeping read-only tools when --no-spend is enabled", () => {
@@ -43,6 +44,7 @@ describe("MCP tool registration & --no-spend filtering", () => {
     expect(registeredTools).toContain("flowmusic_download");
     expect(registeredTools).toContain("flowmusic_mix");
     expect(registeredTools).toContain("flowmusic_library_search");
+    expect(registeredTools).toContain("flowmusic_beats");
     expect(registeredTools).not.toContain("flowmusic_generate");
     expect(registeredTools).not.toContain("flowmusic_submit");
     expect(registeredTools).not.toContain("flowmusic_score_video");
