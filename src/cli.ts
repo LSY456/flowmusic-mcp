@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { runAuthLogin, runAuthStatus } from "./commands/auth.js";
+import { runBeatsCommand } from "./commands/beats.js";
 import { runCreditsCommand } from "./commands/credits.js";
 import { runDoctor } from "./commands/doctor.js";
 import { runDownloadCommand } from "./commands/download.js";
@@ -509,11 +510,48 @@ libraryCmd
   );
 
 program
+  .command("beats <audio>")
+  .description("Detect musical beat / onset timestamps from a local audio file using local ffmpeg (zero credits)")
+  .option("-o, --out <file>", "Optional path to write beats.json")
+  .option("--min-interval <seconds>", "Minimum interval between adjacent beats in seconds (default: 0.28)", (v) =>
+    parseCliNonNegativeNumber(v, "--min-interval")
+  )
+  .option("--sensitivity <n>", "Adaptive onset threshold sensitivity multiplier (default: 1.35)", (v) =>
+    parseCliNonNegativeNumber(v, "--sensitivity")
+  )
+  .option("--max-beats <n>", "Optional maximum number of beat markers to return", (v) =>
+    parseCliPositiveInt(v, "--max-beats")
+  )
+  .action(
+    async (
+      audio: string,
+      opts: {
+        out?: string;
+        minInterval?: number;
+        sensitivity?: number;
+        maxBeats?: number;
+      }
+    ) => {
+      await runBeatsCommand({
+        audio,
+        out: opts.out,
+        minInterval: opts.minInterval,
+        sensitivity: opts.sensitivity,
+        maxBeats: opts.maxBeats
+      });
+    }
+  );
+
+program
   .command("score")
-  .description("Orchestrate a multi-scene Cue Sheet into one seamlessly crossfaded BGM track (with local library reuse & up-front budget check)")
-  .requiredOption("--plan <file>", "Path to JSON cue sheet plan file")
+  .description("Orchestrate a multi-scene Cue Sheet (or --clips video list) into one crossfaded BGM track & optional PV video")
+  .option("--plan <file>", "Path to JSON cue sheet plan file")
+  .option("--clips <files>", "Comma-separated local video clips (e.g. a.mp4,b.mp4,c.mp4) to auto-probe durations & stitch PV")
+  .option("--prompt <text>", "Optional prompt for --clips mode (use '|' to separate per-clip prompts)")
+  .option("--bgm-preset <preset>", "Optional default BGM preset for --clips mode: vlog | cinematic | upbeat | ambient", parseBgmPreset)
+  .option("--instrumental", "Request instrumental-only cues in --clips mode")
   .requiredOption("-o, --out <file>", "Destination stitched audio file path (.mp3 or .wav)")
-  .option("-p, --provider <provider>", "Default provider for generated segments: auto | flowmusic | gemini-music", parseProviderSelection)
+  .option("-p, --provider <provider>", "Default provider for generated segments: auto | flowmusic | gemini-music | gemini-api", parseProviderSelection)
   .option("--tier <tier>", "Default quality tier when provider is auto: draft | studio", parseQualityTier)
   .option("--crossfade <seconds>", "Crossfade duration between adjacent scenes in seconds (0..5, default 1.5)", (v) =>
     parseCliNonNegativeNumber(v, "--crossfade")
@@ -526,7 +564,7 @@ program
   .option("-f, --format <format>", "Audio format: mp3 | wav", parseFormat)
   .option("--no-reuse-local", "Skip zero-credit local library reuse and generate all non-local segments fresh")
   .option("--video <file>", "Optional input video to mix the final stitched score into")
-  .option("--video-out <file>", "Output video path when --video is provided")
+  .option("--video-out <file>", "Output video path when --video or --clips is provided")
   .option("--replace-audio", "Mute original video audio when mixing with --video", false)
   .option("--no-duck", "Disable automatic sidechain ducking when mixing with --video")
   .option("--dry-run", "Preview routing, local reuse hits, and total budget without launching browser or spending", false)
@@ -535,7 +573,11 @@ program
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
   .action(
     async (opts: {
-      plan: string;
+      plan?: string;
+      clips?: string;
+      prompt?: string;
+      bgmPreset?: BgmPresetId;
+      instrumental?: boolean;
       out: string;
       provider?: ProviderSelection;
       tier?: QualityTier;
@@ -554,6 +596,10 @@ program
     }) => {
       await runScoreCommand({
         plan: opts.plan,
+        clips: opts.clips,
+        prompt: opts.prompt,
+        bgmPreset: opts.bgmPreset,
+        instrumental: opts.instrumental,
         out: opts.out,
         provider: opts.provider,
         tier: opts.tier,

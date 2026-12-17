@@ -500,3 +500,110 @@ export async function mixAudioWithVideo(request: MixVideoAudioRequest): Promise<
     });
   }
 }
+
+/**
+ * 使用本机 ffmpeg 将多段本地视频片段统一画布分辨率后拼接为一条完整无声视频轨（供后续与整轨 BGM 混音）。
+ */
+export async function concatVideosWithFfmpeg(options: {
+  clipPaths: string[];
+  outputPath: string;
+  allowedOutputDir?: string | null;
+  ffmpegPath?: string;
+}): Promise<{ outputPath: string; bytesWritten: number; durationSeconds: number }> {
+  if (options.clipPaths.length === 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "At least one video clip is required for concatenation.",
+      charged: "no",
+      next_action: "Pass one or more local video clip paths."
+    });
+  }
+
+  const resolvedOutput = validateVideoOutputPath(options.outputPath, options.allowedOutputDir);
+  const ffmpegBin = assertFfmpegAvailable(options.ffmpegPath);
+
+  const resolvedClips: string[] = [];
+  let targetWidth = 1280;
+  let targetHeight = 720;
+  let totalDuration = 0;
+
+  for (let i = 0; i < options.clipPaths.length; i += 1) {
+    const clipPath = path.resolve(options.clipPaths[i]!);
+    const meta = await probeVideoMetadata(clipPath, ffmpegBin);
+    resolvedClips.push(meta.videoPath);
+    totalDuration += meta.durationSeconds;
+    if (i === 0 && meta.width && meta.height) {
+      targetWidth = meta.width;
+      targetHeight = meta.height;
+    }
+  }
+
+  fs.mkdirSync(path.dirname(resolvedOutput), { recursive: true });
+  const parsed = path.parse(resolvedOutput);
+  const tempPath = path.join(parsed.dir, `${parsed.name}.concat-${process.pid}-${Date.now()}${parsed.ext}`);
+
+  const args = ["-y", "-v", "error"];
+  for (const clip of resolvedClips) {
+    args.push("-i", clip);
+  }
+
+  const filterParts: string[] = [];
+  const streamLabels: string[] = [];
+  for (let i = 0; i < resolvedClips.length; i += 1) {
+    const label = `[v${i}]`;
+    // 统一宽高比、像素格式与帧率，避免不同模型/分辨率片段 concat 报错或花屏
+    filterParts.push(
+      `[${i}:v]scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+        `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${label}`
+    );
+    streamLabels.push(label);
+  }
+  filterParts.push(`${streamLabels.join("")}concat=n=${resolvedClips.length}:v=1:a=0[vout]`);
+
+  args.push(
+    "-filter_complex",
+    filterParts.join(";"),
+    "-map",
+    "[vout]",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "20",
+    "-an",
+    "-movflags",
+    "+faststart",
+    tempPath
+  );
+
+  try {
+    await execFileAsync(ffmpegBin, args, {
+      timeout: 240_000,
+      windowsHide: true
+    });
+    fs.renameSync(tempPath, resolvedOutput);
+    const stat = fs.statSync(resolvedOutput);
+    return {
+      outputPath: resolvedOutput,
+      bytesWritten: stat.size,
+      durationSeconds: Math.round(totalDuration * 100) / 100
+    };
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+    } catch {
+      // 忽略临时文件清理异常
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new FlowMusicError({
+      code: "TASK_FAILED",
+      message: `ffmpeg failed while concatenating video clips: ${detail}`,
+      charged: "no",
+      next_action: "Verify all input video clips are readable and FFmpeg (>= 5.0) is installed.",
+      cause: err
+    });
+  }
+}

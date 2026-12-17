@@ -8,12 +8,13 @@ import { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError } from "../core/errors.js";
 import { SerialTaskQueue } from "../core/queue.js";
 import {
+  buildCueSegmentsFromClips,
   executeCueSheetScore,
   planCueSheet,
   type CueSegmentInput,
   type CueSheetRequest
 } from "../core/score.js";
-import type { AudioFormat, ProviderSelection, QualityTier } from "../core/types.js";
+import type { AudioFormat, BgmPresetId, ProviderSelection, QualityTier } from "../core/types.js";
 import { createDefaultRegistry } from "../mcp/server.js";
 
 function loadCueSegmentsFromPlanFile(planPath: string): {
@@ -79,7 +80,11 @@ function loadCueSegmentsFromPlanFile(planPath: string): {
 }
 
 export async function runScoreCommand(options: {
-  plan: string;
+  plan?: string;
+  clips?: string;
+  prompt?: string;
+  bgmPreset?: BgmPresetId;
+  instrumental?: boolean;
   out: string;
   provider?: ProviderSelection;
   tier?: QualityTier;
@@ -96,6 +101,15 @@ export async function runScoreCommand(options: {
   headed?: boolean;
   userDataDir?: string;
 }): Promise<void> {
+  if (!options.plan && !options.clips) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "Either --plan <cue.json> or --clips <a.mp4,b.mp4,...> is required.",
+      charged: "no",
+      next_action: "Pass --plan ./cue.json or --clips ./clip1.mp4,./clip2.mp4."
+    });
+  }
+
   const config = resolveRuntimeConfig({
     noSpend: options.noSpend,
     userDataDir: options.userDataDir
@@ -104,7 +118,27 @@ export async function runScoreCommand(options: {
     noSpend: config.noSpend,
     maxCredits: config.maxCredits
   });
-  const planFile = loadCueSegmentsFromPlanFile(options.plan);
+
+  let clipPaths: string[] | undefined;
+  let planFile: ReturnType<typeof loadCueSegmentsFromPlanFile>;
+  if (options.plan) {
+    planFile = loadCueSegmentsFromPlanFile(options.plan);
+  } else {
+    clipPaths = (options.clips ?? "")
+      .split(/[,;]/)
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    const prompts = options.prompt
+      ? options.prompt.split("|").map((p) => p.trim()).filter(Boolean)
+      : undefined;
+    const segments = await buildCueSegmentsFromClips({
+      clipPaths,
+      prompts,
+      bgmPreset: options.bgmPreset,
+      instrumental: options.instrumental
+    });
+    planFile = { segments };
+  }
 
   const request: CueSheetRequest = {
     segments: planFile.segments,
@@ -115,6 +149,7 @@ export async function runScoreCommand(options: {
     tier: options.tier ?? planFile.tier,
     format: options.format ?? planFile.format,
     reuseLocal: options.reuseLocal ?? planFile.reuseLocal ?? true,
+    clipPaths,
     videoPath: options.video,
     mixedVideoOutputPath: options.videoOut,
     replaceAudio: options.replaceAudio,

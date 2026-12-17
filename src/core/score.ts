@@ -26,7 +26,13 @@ import type {
   QualityTier,
   RoutingDecision
 } from "./types.js";
-import { mixAudioWithVideo, validateVideoOutputPath, type MixVideoAudioResult } from "./video.js";
+import {
+  concatVideosWithFfmpeg,
+  mixAudioWithVideo,
+  probeVideoMetadata,
+  validateVideoOutputPath,
+  type MixVideoAudioResult
+} from "./video.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -60,11 +66,66 @@ export interface CueSheetRequest {
   tier?: QualityTier;
   format?: AudioFormat;
   reuseLocal?: boolean;
+  /** 可选：多段视频片段路径（配合 mixedVideoOutputPath 自动拼接为完整 PV 并混入整轨 BGM） */
+  clipPaths?: string[];
   videoPath?: string;
   mixedVideoOutputPath?: string;
   replaceAudio?: boolean;
   duck?: boolean;
   dryRun?: boolean;
+}
+
+/**
+ * 读取多段本地视频片段的真实时长，自动生成多场景 Cue Sheet 分段配置（无需手写秒数 JSON）。
+ */
+export async function buildCueSegmentsFromClips(options: {
+  clipPaths: string[];
+  prompts?: string[];
+  bgmPreset?: BgmPresetId;
+  instrumental?: boolean;
+  ffmpegPath?: string;
+}): Promise<CueSegmentInput[]> {
+  if (options.clipPaths.length === 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "At least one clip path is required for --clips.",
+      charged: "no",
+      next_action: "Pass one or more comma-separated video file paths to --clips."
+    });
+  }
+
+  if (options.clipPaths.length > MAX_CUE_SEGMENTS) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Too many clips (${options.clipPaths.length}); maximum supported is ${MAX_CUE_SEGMENTS}.`,
+      charged: "no",
+      next_action: `Pass at most ${MAX_CUE_SEGMENTS} clips to --clips.`
+    });
+  }
+
+  const segments: CueSegmentInput[] = [];
+  const promptList = (options.prompts ?? []).map((p) => p.trim()).filter(Boolean);
+
+  for (let i = 0; i < options.clipPaths.length; i += 1) {
+    const clipPath = options.clipPaths[i]!;
+    const meta = await probeVideoMetadata(clipPath, options.ffmpegPath);
+    const baseName = path.parse(meta.videoPath).name;
+    const prompt =
+      promptList[i] ??
+      promptList[promptList.length - 1] ??
+      `cinematic background music matching scene ${baseName}`;
+
+    segments.push({
+      id: `clip-${i + 1}`,
+      title: baseName,
+      prompt,
+      durationSeconds: Math.max(1, Math.round(meta.durationSeconds * 100) / 100),
+      ...(options.bgmPreset ? { bgmPreset: options.bgmPreset } : {}),
+      instrumental: options.instrumental ?? true
+    });
+  }
+
+  return segments;
 }
 
 export interface PlannedCueSegment {
@@ -193,6 +254,18 @@ export function planCueSheet(options: {
         charged: "no",
         next_action: "Pass --video-out ./scored.mp4 alongside --video."
       });
+    }
+    validateVideoOutputPath(request.mixedVideoOutputPath, options.allowedOutputDir);
+  } else if (request.clipPaths && request.clipPaths.length > 0 && request.mixedVideoOutputPath) {
+    for (const clip of request.clipPaths) {
+      if (!fs.existsSync(path.resolve(clip))) {
+        throw new FlowMusicError({
+          code: "INVALID_CONFIG",
+          message: `Input video clip does not exist: ${path.resolve(clip)}`,
+          charged: "no",
+          next_action: "Verify all paths in --clips / clipPaths and retry."
+        });
+      }
     }
     validateVideoOutputPath(request.mixedVideoOutputPath, options.allowedOutputDir);
   }
@@ -624,6 +697,26 @@ export async function executeCueSheetScore(options: {
         bgmPath: stitched.outputPath,
         outputPath: options.request.mixedVideoOutputPath,
         replaceAudio: options.request.replaceAudio,
+        duck: options.request.duck,
+        allowedOutputDir: options.allowedOutputDir,
+        ffmpegPath: plan.ffmpegPath
+      });
+    } else if (
+      options.request.clipPaths &&
+      options.request.clipPaths.length > 0 &&
+      options.request.mixedVideoOutputPath
+    ) {
+      const concatVideoPath = path.join(tempWorkDir, "concat-pv.mp4");
+      await concatVideosWithFfmpeg({
+        clipPaths: options.request.clipPaths,
+        outputPath: concatVideoPath,
+        ffmpegPath: plan.ffmpegPath
+      });
+      mixedVideo = await mixAudioWithVideo({
+        videoPath: concatVideoPath,
+        bgmPath: stitched.outputPath,
+        outputPath: options.request.mixedVideoOutputPath,
+        replaceAudio: options.request.replaceAudio ?? true,
         duck: options.request.duck,
         allowedOutputDir: options.allowedOutputDir,
         ffmpegPath: plan.ffmpegPath

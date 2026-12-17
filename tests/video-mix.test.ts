@@ -229,5 +229,5 @@ describe("M1 real ffmpeg/ffprobe integration (when local ffmpeg is installed)", 
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
