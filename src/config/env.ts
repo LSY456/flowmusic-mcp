@@ -33,17 +33,25 @@ export interface RuntimeConfig {
   libraryPath: string;
   browserIdleTtlMs: number;
   allowedOutputDir: string | null;
+  geminiApiKey: string | null;
+  geminiApiBaseUrl: string;
 }
 
 /** Flow Music 实机核实的单首歌曲默认消耗积分 */
 export const DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK = 5;
 
+/** 官方 Gemini API Lyria 单次调用的默认预算计量单位（用于纳入 BudgetGuard 与 --no-spend 保护） */
+export const DEFAULT_GEMINI_API_CREDITS_PER_TRACK = 1;
+
 /**
- * 按 Provider 返回单首生成的默认预估积分（Gemini Music 免费返回 0，Flow Music 默认 5）。
+ * 按 Provider 返回单首生成的默认预估积分（Gemini Music 免费返回 0，Gemini API 返回 1，Flow Music 默认 5）。
  */
 export function getDefaultEstimatedCredits(provider: ProviderId): number {
   if (provider === "gemini-music") {
     return 0;
+  }
+  if (provider === "gemini-api") {
+    return DEFAULT_GEMINI_API_CREDITS_PER_TRACK;
   }
   return DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK;
 }
@@ -201,6 +209,26 @@ export function resolveAllowedOutputDir(env: NodeJS.ProcessEnv = process.env): s
 }
 
 /**
+ * 按优先级解析官方 Gemini API Key（绝不在日志或 doctor 报告中打印明文）。
+ */
+export function resolveGeminiApiKey(env: NodeJS.ProcessEnv = process.env): string | null {
+  const key =
+    env.FLOW_MUSIC_GEMINI_API_KEY?.trim() ||
+    env.GEMINI_API_KEY?.trim() ||
+    env.GOOGLE_API_KEY?.trim() ||
+    "";
+  return key.length > 0 ? key : null;
+}
+
+export function resolveGeminiApiBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const custom = env.FLOW_MUSIC_GEMINI_API_BASE_URL?.trim();
+  if (custom) {
+    return custom.replace(/\/+$/, "");
+  }
+  return "https://generativelanguage.googleapis.com";
+}
+
+/**
  * 校验 CLI 正整数参数（如 --duration、--limit），拒绝带单位字符串（如 "30s"）或非正数，防止静默忽略参数。
  */
 export function parseCliPositiveInt(raw: string, flagName: string): number {
@@ -309,6 +337,8 @@ export function resolveRuntimeConfig(
     libraryPath?: string;
     browserIdleTtlMs?: number;
     allowedOutputDir?: string | null;
+    geminiApiKey?: string | null;
+    geminiApiBaseUrl?: string;
   } = {},
   env: NodeJS.ProcessEnv = process.env
 ): RuntimeConfig {
@@ -348,6 +378,9 @@ export function resolveRuntimeConfig(
     jobsLedgerPath,
     libraryPath,
     browserIdleTtlMs,
-    allowedOutputDir
+    allowedOutputDir,
+    geminiApiKey:
+      options.geminiApiKey !== undefined ? options.geminiApiKey : resolveGeminiApiKey(env),
+    geminiApiBaseUrl: (options.geminiApiBaseUrl ?? resolveGeminiApiBaseUrl(env)).replace(/\/+$/, "")
   };
 }

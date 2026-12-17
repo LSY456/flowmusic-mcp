@@ -13,6 +13,7 @@ export interface DoctorReport {
   browser: { found: boolean; name?: string; executablePath?: string };
   proxy: { configured: boolean; url?: string; source?: string; hasAuth?: boolean; reachable?: boolean };
   profile: { userDataDir: string; exists: boolean };
+  geminiApi: { configured: boolean; baseUrl: string };
   budget: { maxCredits: number; noSpend: boolean };
   providers: ReturnType<ReturnType<typeof createDefaultRegistry>["listDescriptors"]>;
   /** 仅在 --deep 且前置环境检查通过时填充 */
@@ -50,7 +51,7 @@ export async function runDoctor(
   const config = resolveRuntimeConfig({ noSpend: options.noSpend, userDataDir: options.userDataDir });
   const major = Number(process.versions.node.split(".")[0] ?? 0);
   const browser = detectLocalBrowser(config.chromePath);
-  const registry = createDefaultRegistry();
+  const registry = createDefaultRegistry(config);
 
   let proxyReachable: boolean | undefined;
   if (config.proxy) {
@@ -87,8 +88,12 @@ export async function runDoctor(
     };
   }
 
+  const headlessApiReady = Boolean(config.geminiApiKey);
   const report: DoctorReport = {
-    ok: major >= 22 && Boolean(browser) && proxyReachable !== false,
+    ok:
+      major >= 22 &&
+      (Boolean(browser) || headlessApiReady || options.provider === "gemini-api") &&
+      proxyReachable !== false,
     node: { version: process.version, major, supported: major >= 22 },
     platform: process.platform,
     browser: browserSummary,
@@ -97,6 +102,10 @@ export async function runDoctor(
       userDataDir: config.userDataDir,
       exists: fs.existsSync(config.userDataDir)
     },
+    geminiApi: {
+      configured: headlessApiReady,
+      baseUrl: config.geminiApiBaseUrl
+    },
     budget: {
       maxCredits: config.maxCredits,
       noSpend: config.noSpend
@@ -104,15 +113,24 @@ export async function runDoctor(
     providers: registry.listDescriptors()
   };
 
-  // 深度检查需要可用的浏览器与可达的代理，前置环境不通过时跳过，避免误报 DRIFT。
+  // 深度检查：指定了单个 provider 时只探测该 provider；未指定时探测浏览器 provider 及已配置 Key 的 gemini-api
   if (options.deep && report.ok) {
-    let providerIds: ProviderId[] = ["flowmusic", "gemini-music"];
+    let providerIds: ProviderId[] = [];
     if (options.provider) {
       providerIds = [options.provider];
+    } else {
+      if (browser) {
+        providerIds.push("flowmusic", "gemini-music");
+      }
+      if (headlessApiReady) {
+        providerIds.push("gemini-api");
+      }
     }
-    report.deep = await runProviderHealthChecks({ config, providerIds, headed: options.headed });
-    if (report.deep.some((item) => item.status !== "PASS")) {
-      report.ok = false;
+    if (providerIds.length > 0) {
+      report.deep = await runProviderHealthChecks({ config, providerIds, headed: options.headed });
+      if (report.deep.some((item) => item.status !== "PASS")) {
+        report.ok = false;
+      }
     }
   }
 
@@ -141,6 +159,7 @@ export async function runDoctor(
     `  Browser : ${browserLine}`,
     `  Proxy   : ${proxyLine}`,
     `  Profile : ${report.profile.userDataDir} (${profileStateText})`,
+    `  GeminiAPI: ${report.geminiApi.configured ? `configured (${report.geminiApi.baseUrl})` : "not configured (optional GEMINI_API_KEY)"}`,
     `  Budget  : maxCredits=${report.budget.maxCredits}, noSpend=${report.budget.noSpend}`,
     "  Providers:"
   ];

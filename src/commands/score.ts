@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { Page } from "playwright-core";
 import { launchPersistentBrowser } from "../browser/chrome.js";
 import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
@@ -57,7 +58,10 @@ function loadCueSegmentsFromPlanFile(planPath: string): {
       crossfadeSeconds: typeof obj.crossfadeSeconds === "number" ? obj.crossfadeSeconds : undefined,
       targetLufs: typeof obj.targetLufs === "number" ? obj.targetLufs : undefined,
       provider:
-        obj.provider === "flowmusic" || obj.provider === "gemini-music" || obj.provider === "auto"
+        obj.provider === "flowmusic" ||
+        obj.provider === "gemini-music" ||
+        obj.provider === "gemini-api" ||
+        obj.provider === "auto"
           ? obj.provider
           : undefined,
       tier: obj.tier === "draft" || obj.tier === "studio" ? obj.tier : undefined,
@@ -131,7 +135,7 @@ export async function runScoreCommand(options: {
   }
 
   const queue = new SerialTaskQueue();
-  const registry = createDefaultRegistry();
+  const registry = createDefaultRegistry(config);
 
   const result = await executeCueSheetScore({
     request,
@@ -146,6 +150,9 @@ export async function runScoreCommand(options: {
         billed: true,
         run: async () => {
           const adapter = registry.get(provider);
+          if (adapter.requiresBrowser === false) {
+            return await adapter.generate(null as unknown as Page, variantReq);
+          }
           const session = await launchPersistentBrowser({
             userDataDir: config.userDataDir,
             proxy: config.proxy,

@@ -79,6 +79,7 @@ function buildPreviewHtml(): string {
       <option value="">All providers</option>
       <option value="flowmusic">flowmusic</option>
       <option value="gemini-music">gemini-music</option>
+      <option value="gemini-api">gemini-api</option>
     </select>
     <label class="check"><input id="localOnly" type="checkbox" /> Local file exists</label>
     <label class="check"><input id="favOnly" type="checkbox" /> Favorites</label>
@@ -274,7 +275,9 @@ export async function startPreviewServer(
       const result = searchLibraryTracks(options.libraryPath, {
         query: reqUrl.searchParams.get("q") ?? undefined,
         provider:
-          providerParam === "flowmusic" || providerParam === "gemini-music"
+          providerParam === "flowmusic" ||
+          providerParam === "gemini-music" ||
+          providerParam === "gemini-api"
             ? (providerParam as ProviderId)
             : undefined,
         bgmPreset:
@@ -324,7 +327,11 @@ export async function startPreviewServer(
         const trackId = decodeURIComponent(favMatch[1]!);
         const body = await readJsonBody(req);
         const provider =
-          body.provider === "flowmusic" || body.provider === "gemini-music" ? body.provider : undefined;
+          body.provider === "flowmusic" ||
+          body.provider === "gemini-music" ||
+          body.provider === "gemini-api"
+            ? body.provider
+            : undefined;
         const favorite = typeof body.favorite === "boolean" ? body.favorite : true;
         const updated = updateLibraryTrackTags(options.libraryPath, {
           trackId,

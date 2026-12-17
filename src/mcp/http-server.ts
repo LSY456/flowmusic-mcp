@@ -82,7 +82,7 @@ export async function startHttpMcpServer(
       maxCredits: config.maxCredits
     }),
     queue: new SerialTaskQueue(),
-    registry: createDefaultRegistry(),
+    registry: createDefaultRegistry(config),
     jobStore: createAsyncJobStore(),
     sessionPool: createBrowserSessionPool({
       idleTtlMs: config.browserIdleTtlMs,

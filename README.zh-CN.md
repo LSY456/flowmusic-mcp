@@ -274,6 +274,9 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
 | `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` | 可选：限制本地音频落盘目录的沙箱根路径 | 不限制 |
 | `FLOW_MUSIC_MAX_CREDITS` | 单次命令/调用允许消耗的最大积分数 | `10` |
 | `FLOW_MUSIC_NO_SPEND` | 设为 `1`/`true` 时禁用所有消耗积分工具 | `false` |
+| `GEMINI_API_KEY` | 可选：Google AI Studio API Key，用于无浏览器调用官方 `gemini-api` Lyria（可用 `FLOW_MUSIC_GEMINI_API_KEY` 覆盖） | 无 |
+| `FLOW_MUSIC_LIBRARY_PATH` | 本地可复用 BGM 资产库 JSON 索引路径 | `~/.flowmusic-mcp/library.json` |
+| `FLOW_MUSIC_MCP_TOKEN` | 可选：`flowmusic mcp --http` 的 Bearer 鉴权密钥 | 无 |
 
 ---
 
