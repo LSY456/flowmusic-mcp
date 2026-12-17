@@ -14,6 +14,7 @@ import {
 } from "./commands/library.js";
 import { runMcpCommand } from "./commands/mcp.js";
 import { runMixCommand } from "./commands/mix.js";
+import { runPreviewCommand } from "./commands/preview.js";
 import { runProbe } from "./commands/probe.js";
 import { runRecoverCommand } from "./commands/recover.js";
 import { runScoreCommand } from "./commands/score.js";
@@ -574,16 +575,45 @@ program
   });
 
 program
-  .command("mcp")
-  .description("Start the stdio MCP server")
-  .option("--no-spend", "Disable and omit all credit-spending MCP tools")
-  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
-  .action(async (opts: { spend: boolean; userDataDir?: string }) => {
-    await runMcpCommand({
-      noSpend: opts.spend === false,
-      userDataDir: opts.userDataDir
+  .command("preview")
+  .description("Start a zero-dependency local web UI to search, audition, and favorite tracks in your local BGM library")
+  .option("--host <host>", "Host interface to bind (default: 127.0.0.1)", "127.0.0.1")
+  .option("--port <port>", "TCP port to listen on (default: 3848)", (v) => parseCliNonNegativeInt(v, "--port"), 3848)
+  .action(async (opts: { host: string; port: number }) => {
+    await runPreviewCommand({
+      host: opts.host,
+      port: opts.port
     });
   });
+
+program
+  .command("mcp")
+  .description("Start the MCP server (stdio by default, or Streamable HTTP with --http)")
+  .option("--no-spend", "Disable and omit all credit-spending MCP tools")
+  .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
+  .option("--http", "Run as a Streamable HTTP MCP server instead of stdio", false)
+  .option("--host <host>", "HTTP bind host when --http is set (default: 127.0.0.1)", "127.0.0.1")
+  .option("--port <port>", "HTTP bind port when --http is set (default: 3847)", (v) => parseCliNonNegativeInt(v, "--port"), 3847)
+  .option("--token <secret>", "Optional Bearer token for HTTP MCP authentication (required for non-loopback hosts)")
+  .action(
+    async (opts: {
+      spend: boolean;
+      userDataDir?: string;
+      http: boolean;
+      host: string;
+      port: number;
+      token?: string;
+    }) => {
+      await runMcpCommand({
+        noSpend: opts.spend === false,
+        userDataDir: opts.userDataDir,
+        http: opts.http,
+        host: opts.host,
+        port: opts.port,
+        token: opts.token
+      });
+    }
+  );
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   if (isFlowMusicError(err)) {

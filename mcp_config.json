@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "flowmusic-mcp": {
+      "command": "npx",
+      "args": ["-y", "flowmusic-mcp", "mcp"],
+      "env": {
+        "FLOW_MUSIC_MAX_CREDITS": "10"
+      }
+    }
+  }
+}

@@ -19,6 +19,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **M3 Strategy Router & Multi-Scene Cue Sheet**:
   - `--provider auto` + `--tier draft|studio` (`src/core/router.ts`): pre-submit routing by tier, format (WAV), and remaining budget (never auto-retries or switches providers after a spend attempt).
   - `flowmusic score --plan <cue.json> --out <bgm.mp3>` CLI command & `flowmusic_score_video` MCP tool (omitted under `--no-spend`): orchestrates 1..12 video scenes with zero-credit local library reuse, up-front total budget guard, `acrossfade` stitching, and optional direct video mixing.
+- **M4 Streamable HTTP MCP, Local Web Preview & Antigravity Plugin**:
+  - `flowmusic mcp --http [--port 3847] [--host 127.0.0.1] [--token <secret>]`: Streamable HTTP MCP server sharing the single-worker queue, budget guard, and browser session pool (refuses non-loopback binding without a Bearer token).
+  - `flowmusic preview [--port 3848]`: zero-dependency local web UI to search, audition (with HTTP Range streaming), favorite, and copy paths from `~/.flowmusic-mcp/library.json`.
+  - Antigravity Plugin packaging (`plugin.json`, `mcp_config.json`, `assets/logo.svg`, plus existing `skills/flowmusic-bgm/SKILL.md`), all included in the npm release tarball.
 
 ## [0.3.1] - 2026-12-14
 

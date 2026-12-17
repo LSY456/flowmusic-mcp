@@ -1,0 +1,21 @@
+{
+  "name": "flowmusic-mcp",
+  "displayName": "FlowMusic MCP",
+  "version": "0.3.1",
+  "description": "Billing-safe video BGM orchestrator and local reusable BGM library for Google Flow Music and Gemini Music (Lyria 3.5) with FFmpeg loop, ducking mix, and multi-scene cue sheets.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "LSY456",
+    "url": "https://github.com/LSY456"
+  },
+  "homepage": "https://github.com/LSY456/flowmusic-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LSY456/flowmusic-mcp.git"
+  },
+  "suggestedPrompts": [
+    "Search my local BGM library for a calm piano loop before spending any credits",
+    "Generate a 15-second seamless-loop BGM matching my video duration and mix it with sidechain ducking",
+    "Plan a 3-scene video Cue Sheet dry-run with auto routing and crossfade stitching"
+  ]
+}
