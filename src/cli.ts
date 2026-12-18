@@ -15,6 +15,7 @@ import {
 } from "./commands/library.js";
 import { runMcpCommand } from "./commands/mcp.js";
 import { runMixCommand } from "./commands/mix.js";
+import { runPluginInstallCommand, type PluginInstallTarget } from "./commands/plugin.js";
 import { runPreviewCommand } from "./commands/preview.js";
 import { runProbe } from "./commands/probe.js";
 import { runRecoverCommand } from "./commands/recover.js";
@@ -76,6 +77,13 @@ function parseBgmPreset(value: string): BgmPresetId {
     return value;
   }
   throw new Error(`Unsupported bgm preset "${value}". Use "vlog", "cinematic", "upbeat", or "ambient".`);
+}
+
+function parsePluginTarget(value: string): PluginInstallTarget {
+  if (value === "antigravity" || value === "claude" || value === "cursor" || value === "dir") {
+    return value;
+  }
+  throw new Error(`Unsupported plugin target "${value}". Use "antigravity", "claude", "cursor", or "dir".`);
 }
 
 const program = new Command();
@@ -636,6 +644,36 @@ program
       userDataDir: opts.userDataDir
     });
   });
+
+const pluginCmd = program
+  .command("plugin")
+  .description("Assemble and install the bundled flowmusic-mcp plugin & Agent Skill");
+
+pluginCmd
+  .command("install")
+  .description("Install bundled plugin.json, mcp_config.json, logo, and SKILL.md into Antigravity, Claude, Cursor, or a custom directory")
+  .option("-t, --target <target>", "Install target: antigravity | claude | cursor | dir", parsePluginTarget, "antigravity")
+  .option("--dir <path>", "Explicit destination directory (required for --target dir)")
+  .option("--no-spend", "Write mcp_config.json with --no-spend enabled")
+  .option("--dry-run", "Preview target directory and files without writing to disk", false)
+  .option("--force", "Overwrite existing plugin files in destination directory", false)
+  .action(
+    async (opts: {
+      target: PluginInstallTarget;
+      dir?: string;
+      spend: boolean;
+      dryRun: boolean;
+      force: boolean;
+    }) => {
+      await runPluginInstallCommand({
+        target: opts.target,
+        dir: opts.dir,
+        noSpend: opts.spend === false,
+        dryRun: opts.dryRun,
+        force: opts.force
+      });
+    }
+  );
 
 program
   .command("preview")

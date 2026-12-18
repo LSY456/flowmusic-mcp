@@ -254,7 +254,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
 
 ## 内置 Agent Skill 与 Antigravity Plugin
 
-仓库与发布包内置完整的 Antigravity 插件清单（[`plugin.json`](./plugin.json)、[`mcp_config.json`](./mcp_config.json)、[`assets/logo.svg`](./assets/logo.svg) 与 [`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)），支持直接作为插件加载；同时支持 Streamable HTTP MCP（`flowmusic mcp --http --port 3847`）与零依赖本地网页资产库试听（`flowmusic preview --port 3848`）。
+仓库与发布包内置完整的 Antigravity 插件清单（[`plugin.json`](./plugin.json)、[`mcp_config.json`](./mcp_config.json)、[`assets/logo.svg`](./assets/logo.svg) 与 [`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)），支持通过 `flowmusic plugin install --target antigravity` 一键装配；同时支持 Streamable HTTP MCP（`flowmusic mcp --http --port 3847`）与零依赖本地网页资产库试听（`flowmusic preview --port 3848`）。
 
 ---
 

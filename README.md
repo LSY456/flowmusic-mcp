@@ -254,7 +254,7 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
 
 ## Built-in Agent Skill & Antigravity Plugin
 
-The repository and release tarball ship [`plugin.json`](./plugin.json), [`mcp_config.json`](./mcp_config.json), [`assets/logo.svg`](./assets/logo.svg), and [`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md) as a ready-to-load Antigravity Plugin bundle. You can also run Streamable HTTP MCP (`flowmusic mcp --http --port 3847`) or audition your local BGM library in a zero-dependency web UI (`flowmusic preview --port 3848`).
+The repository and release tarball ship [`plugin.json`](./plugin.json), [`mcp_config.json`](./mcp_config.json), [`assets/logo.svg`](./assets/logo.svg), and [`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md) as a ready-to-load Antigravity Plugin bundle (install in one step via `flowmusic plugin install --target antigravity`). You can also run Streamable HTTP MCP (`flowmusic mcp --http --port 3847`) or audition your local BGM library in a zero-dependency web UI (`flowmusic preview --port 3848`).
 
 ---
 
