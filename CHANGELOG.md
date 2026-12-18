@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Native `gflow-cli` `movie.toml` Manifest Integration & Single-Arc Unified Scoring (`v1.5`)**:
+  - Added `--gflow-manifest <movie.toml>` (MCP `gflowManifestPath`) on `flowmusic score` / `flowmusic_score_video`: zero-dependency TOML manifest parser (`src/core/gflow-manifest.ts`) that discovers rendered scene clips (from explicit scene paths, sidecar `state.json`/`handoff.json`, or `output_dir`), probes durations via `ffprobe`, and turns scene descriptions into cue prompts.
+  - Added `--single-arc` (MCP `singleArc`) on `flowmusic score` / `flowmusic_score_video`: collapses multi-scene cues into one timestamped unified musical arc (`collapseSegmentsToSingleArc`), cutting multi-act credit spend to a single track while guaranteeing consistent key, tempo, and motif across the entire PV.
 - **Official `Lyria 4` Full Protocol & Provenance Audit (`v1.4`)**:
   - `GeminiApiAdapter` now sends explicit `response_format: { type: "audio", mime_type: "audio/wav" | "audio/mp3" }` for native 48 kHz WAV / MP3 output (verified against live Google Interactions API gateway), surfaces actionable Paid Tier upgrade diagnostics when a Free Tier key hits `limit: 0` HTTP 429, extracts structured Markdown **Song Plan & lyrics** (`songPlan`) from `steps[].content` text blocks, and optionally saves `<out>.plan.md` sidecars via `--save-plan` / `savePlan`.
   - Added `--reference-audio <wav|mp3>` (MCP `referenceAudioPath`) for purely instrumental reference conditioning on `lyria-4` (with zero-cost 3s..300s duration & model compatibility preflight and `--provider auto` auto-routing).

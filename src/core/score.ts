@@ -66,6 +66,8 @@ export interface CueSheetRequest {
   tier?: QualityTier;
   format?: AudioFormat;
   reuseLocal?: boolean;
+  /** 可选：将多幕分镜折叠为单首统一调性与 BPM 的长弧线配乐（仅消耗 1 次生成预算） */
+  singleArc?: boolean;
   /** 可选：多段视频片段路径（配合 mixedVideoOutputPath 自动拼接为完整 PV 并混入整轨 BGM） */
   clipPaths?: string[];
   videoPath?: string;
@@ -149,6 +151,7 @@ export interface CueSheetPlanReport {
   outputPath: string;
   format: AudioFormat;
   crossfadeSeconds: number;
+  singleArc?: boolean;
   targetLufs?: number;
   ffmpegPath: string;
   totalSegments: number;
@@ -170,6 +173,7 @@ export interface CueSheetScoreResult {
   bytesWritten: number;
   durationSeconds?: number;
   crossfadeSeconds: number;
+  singleArc?: boolean;
   totalEstimatedCredits: number;
   totalCreditsUsed: number;
   reusedSegments: number;
@@ -177,6 +181,88 @@ export interface CueSheetScoreResult {
   segments: ExecutedCueSegment[];
   gflowAudio: GflowAudioHandoff;
   mixedVideo?: MixVideoAudioResult;
+}
+
+/** 单曲长弧线模式允许的最大总时长（秒），超过此值应改用分段 acrossfade 拼接 */
+const MAX_SINGLE_ARC_SECONDS = 300;
+
+/**
+ * 将多幕分镜折叠为一条带时间轴起承转合提示词的单曲 Cue，
+ * 确保全片调性、BPM 与主题动机 100% 一致，同时只消耗 1 次生成预算。
+ */
+export function collapseSegmentsToSingleArc(segments: CueSegmentInput[]): CueSegmentInput {
+  let cursor = 0;
+  const arcLines: string[] = [];
+  let firstPreset: BgmPresetId | undefined;
+  let allInstrumental = true;
+  let firstProvider: ProviderSelection | undefined;
+  let firstTier: QualityTier | undefined;
+  let allowReuseLocal = true;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    if (seg.audioPath) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `Segment "${seg.id ?? `cue-${i + 1}`}" sets audioPath, which cannot be combined with --single-arc.`,
+        charged: "no",
+        next_action: "Remove --single-arc when mixing pre-existing per-segment audioPath files."
+      });
+    }
+    const dur = seg.durationSeconds;
+    if (!Number.isFinite(dur) || dur < 1 || dur > 600) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `Segment "${seg.id ?? `cue-${i + 1}`}" has invalid durationSeconds (${String(dur)}); expected 1..600.`,
+        charged: "no",
+        next_action: "Set a positive durationSeconds between 1 and 600 for each cue segment."
+      });
+    }
+    const startSec = Math.round(cursor * 10) / 10;
+    cursor += dur;
+    const endSec = Math.round(cursor * 10) / 10;
+    const label = seg.title?.trim() || `Act ${i + 1}`;
+    const cuePrompt = seg.prompt?.trim() || `scene ${i + 1} underscore`;
+    arcLines.push(`[${startSec}s-${endSec}s ${label}] ${cuePrompt}`);
+
+    if (!firstPreset && seg.bgmPreset) {
+      firstPreset = seg.bgmPreset;
+    }
+    if (seg.instrumental === false) {
+      allInstrumental = false;
+    }
+    if (!firstProvider && seg.provider) {
+      firstProvider = seg.provider;
+    }
+    if (!firstTier && seg.tier) {
+      firstTier = seg.tier;
+    }
+    if (seg.reuseLocal === false) {
+      allowReuseLocal = false;
+    }
+  }
+
+  const totalDuration = Math.round(cursor * 100) / 100;
+  if (totalDuration > MAX_SINGLE_ARC_SECONDS) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Total duration (${totalDuration}s) exceeds --single-arc maximum (${MAX_SINGLE_ARC_SECONDS}s).`,
+      charged: "no",
+      next_action: "Omit --single-arc so scenes are scored and crossfaded in separate segments."
+    });
+  }
+
+  return {
+    id: "single-arc",
+    title: `Unified ${segments.length}-Act Score`,
+    prompt: `Continuous unified soundtrack with consistent key, tempo, and musical motif across ${segments.length} acts (total ${totalDuration}s): ${arcLines.join(" -> ")}`,
+    durationSeconds: totalDuration,
+    ...(firstPreset ? { bgmPreset: firstPreset } : {}),
+    instrumental: allInstrumental,
+    ...(firstProvider ? { provider: firstProvider } : {}),
+    ...(firstTier ? { tier: firstTier } : {}),
+    reuseLocal: allowReuseLocal
+  };
 }
 
 function inferFormat(format: AudioFormat | undefined, outputPath: string): AudioFormat {
@@ -270,6 +356,11 @@ export function planCueSheet(options: {
     validateVideoOutputPath(request.mixedVideoOutputPath, options.allowedOutputDir);
   }
 
+  const effectiveSegments =
+    request.singleArc && request.segments.length > 1
+      ? [collapseSegmentsToSingleArc(request.segments)]
+      : request.segments;
+
   const resolvedFfmpegPath = assertFfmpegAvailable(options.ffmpegPath);
   const defaultProvider: ProviderSelection = request.provider ?? "auto";
   const defaultTier: QualityTier | undefined = request.tier;
@@ -281,8 +372,8 @@ export function planCueSheet(options: {
   let reusedSegments = 0;
   let generatedSegments = 0;
 
-  for (let i = 0; i < request.segments.length; i += 1) {
-    const seg = request.segments[i]!;
+  for (let i = 0; i < effectiveSegments.length; i += 1) {
+    const seg = effectiveSegments[i]!;
     const segIndex = i + 1;
     const segId = seg.id?.trim() || `cue-${segIndex}`;
     const segTitle = seg.title?.trim() || `Scene ${segIndex}`;
@@ -408,6 +499,7 @@ export function planCueSheet(options: {
     outputPath: resolvedOutputPath,
     format,
     crossfadeSeconds: safeCrossfade,
+    ...(request.singleArc ? { singleArc: true } : {}),
     ...(request.targetLufs !== undefined ? { targetLufs: request.targetLufs } : {}),
     ffmpegPath: resolvedFfmpegPath,
     totalSegments: plannedSegments.length,
@@ -738,6 +830,7 @@ export async function executeCueSheetScore(options: {
       bytesWritten: stitched.bytesWritten,
       durationSeconds: stitched.durationSeconds,
       crossfadeSeconds: plan.crossfadeSeconds,
+      ...(plan.singleArc ? { singleArc: true } : {}),
       totalEstimatedCredits: plan.totalEstimatedCredits,
       totalCreditsUsed,
       reusedSegments: plan.reusedSegments,

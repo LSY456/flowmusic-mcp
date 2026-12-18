@@ -268,6 +268,15 @@ export const ScoreVideoInputShape = {
     .max(12)
     .optional()
     .describe("Optional ordered list of 1..12 local video clips to auto-probe durations and stitch into a full PV"),
+  gflowManifestPath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional path to a gflow-cli movie.toml manifest to auto-discover rendered scene clips and prompts"),
+  singleArc: z
+    .boolean()
+    .optional()
+    .describe("Collapse all scenes into one unified single-track musical arc (saves credits & keeps consistent key/BPM)"),
   prompts: z
     .array(z.string().min(1))
     .max(12)
