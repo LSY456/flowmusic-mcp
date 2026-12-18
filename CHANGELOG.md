@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Official `Lyria 4` Full Protocol & Provenance Audit (`v1.4`)**:
+  - `GeminiApiAdapter` now sends explicit `response_format: { type: "audio", mime_type: "audio/wav" | "audio/mp3" }` for native 48 kHz WAV / MP3 output (verified against live Google Interactions API gateway), surfaces actionable Paid Tier upgrade diagnostics when a Free Tier key hits `limit: 0` HTTP 429, extracts structured Markdown **Song Plan & lyrics** (`songPlan`) from `steps[].content` text blocks, and optionally saves `<out>.plan.md` sidecars via `--save-plan` / `savePlan`.
+  - Added `--reference-audio <wav|mp3>` (MCP `referenceAudioPath`) for purely instrumental reference conditioning on `lyria-4` (with zero-cost 3s..300s duration & model compatibility preflight and `--provider auto` auto-routing).
+  - Added `estimatedUsdCost` (`$0.04` / `$0.08` / `$0.10` per turn) in `gemini-api` dry-run and generation results, plus `provenance` (`model`, `synthId: true`, `c2pa`, `commercialHint`) across generated tracks, `gflowAudio` handoff, and `~/.flowmusic-mcp/library.json`.
+
 ## [1.3.0] - 2026-12-18
 
 Includes the full `v1.1`–`v1.3` feature wave: official headless `gemini-api` Lyria adapter & multimodal image/video scoring, multi-clip PV auto-scoring (`score --clips`) & zero-dependency beat detection (`beats`), one-command plugin assembly (`plugin install`), and Flow Music domain migration guard.

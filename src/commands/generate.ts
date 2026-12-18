@@ -27,8 +27,10 @@ export async function runGenerateCommand(options: {
   fitDuration?: boolean;
   matchVideo?: string;
   matchImage?: string;
+  referenceAudio?: string;
   apiModel?: LyriaApiModelId;
   previousInteractionId?: string;
+  savePlan?: boolean;
   seamlessLoop?: boolean;
   loopCrossfade?: boolean;
   targetLufs?: number;
@@ -65,7 +67,8 @@ export async function runGenerateCommand(options: {
     estimatedCreditsOverride: options.estimatedCredits,
     hasGeminiApiKey: Boolean(config.geminiApiKey),
     hasLocalBrowser: Boolean(localBrowser),
-    hasImageReference: Boolean(options.matchImage)
+    hasImageReference: Boolean(options.matchImage),
+    hasAudioReference: Boolean(options.referenceAudio)
   });
   const resolvedProvider = route.resolvedProvider;
   const adapter = registry.get(resolvedProvider);
@@ -89,8 +92,10 @@ export async function runGenerateCommand(options: {
     fitDuration: resolvedFitDuration,
     matchVideoPath: options.matchVideo,
     matchImagePath: options.matchImage,
+    referenceAudioPath: options.referenceAudio,
     apiModel: options.apiModel,
     previousInteractionId: options.previousInteractionId,
+    savePlan: options.savePlan,
     seamlessLoop: options.seamlessLoop,
     loopCrossfade: options.loopCrossfade,
     targetLufs: options.targetLufs,

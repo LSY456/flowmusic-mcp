@@ -8,9 +8,15 @@ import { FlowMusicError, type ChargedStatus } from "../core/errors.js";
 import {
   applyBgmPreset,
   buildGflowAudioHandoff,
+  buildTrackProvenance,
+  getEstimatedGeminiApiUsdCost,
+  probeAudioDurationSeconds,
+  readReferenceAudioAsBase64,
+  resolveDefaultGeminiApiModel,
   resolveUniqueAudioOutputPath,
   validateAudioOutputPath,
-  writeAudioFileAtomic
+  writeAudioFileAtomic,
+  writeTextFileAtomic
 } from "../core/media.js";
 import type {
   AudioFormat,
@@ -195,12 +201,13 @@ export function requestJsonWithProxy(options: {
 }
 
 /**
- * 从官方 Interactions API 响应（兼容 outputs[] 与 steps[].content[]）中提取首个音频块。
+ * 从官方 Interactions API 响应（兼容 outputs[] 与 steps[].content[]）中提取首个音频块及可选的结构化 Song Plan 文本。
  */
 export function extractAudioFromInteractionPayload(payload: unknown): {
   interactionId: string;
   audioBase64: string;
   mimeType: string;
+  songPlan?: string;
 } | null {
   if (!payload || typeof payload !== "object") {
     return null;
@@ -231,6 +238,9 @@ export function extractAudioFromInteractionPayload(payload: unknown): {
     }
   }
 
+  let foundAudio: { audioBase64: string; mimeType: string } | null = null;
+  const textSegments: string[] = [];
+
   for (const item of blocksToInspect) {
     if (!item || typeof item !== "object") {
       continue;
@@ -243,26 +253,44 @@ export function extractAudioFromInteractionPayload(payload: unknown): {
           ? block.mimeType
           : "";
     const isAudioBlock = block.type === "audio" || rawMime.toLowerCase().startsWith("audio/");
-    if (!isAudioBlock) {
+    if (isAudioBlock) {
+      if (!foundAudio) {
+        const data =
+          typeof block.data === "string"
+            ? block.data
+            : typeof (block.inlineData as { data?: unknown } | undefined)?.data === "string"
+              ? ((block.inlineData as { data: string }).data)
+              : "";
+        if (data.trim().length > 0) {
+          const normalizedMime =
+            !rawMime || rawMime.toLowerCase() === "audio/mp3" ? "audio/mpeg" : rawMime;
+          foundAudio = {
+            audioBase64: data.trim(),
+            mimeType: normalizedMime
+          };
+        }
+      }
       continue;
     }
 
-    const data =
-      typeof block.data === "string"
-        ? block.data
-        : typeof (block.inlineData as { data?: unknown } | undefined)?.data === "string"
-          ? ((block.inlineData as { data: string }).data)
-          : "";
-    if (data.trim().length > 0) {
-      return {
-        interactionId,
-        audioBase64: data.trim(),
-        mimeType: rawMime || "audio/mpeg"
-      };
+    if (typeof block.text === "string" && block.text.trim().length > 0) {
+      if (!block.type || block.type === "text") {
+        textSegments.push(block.text.trim());
+      }
     }
   }
 
-  return null;
+  if (!foundAudio) {
+    return null;
+  }
+
+  const songPlan = textSegments.length > 0 ? textSegments.join("\n\n") : undefined;
+  return {
+    interactionId,
+    audioBase64: foundAudio.audioBase64,
+    mimeType: foundAudio.mimeType,
+    ...(songPlan ? { songPlan } : {})
+  };
 }
 
 function normalizeTrackIdToInteractionId(trackId: string): string {
@@ -436,22 +464,48 @@ export class GeminiApiAdapter implements MusicProviderAdapter {
       format = "wav";
     }
 
-    // 默认模型策略：多轮改曲走 lyria-4；<=30s 短片且无图走 lyria-3-clip-preview；有图或常规走 lyria-3.5
-    let model: LyriaApiModelId = request.apiModel ?? "lyria-3.5";
-    if (!request.apiModel) {
-      if (request.previousInteractionId) {
-        model = "lyria-4";
-      } else if (
-        !request.matchImagePath &&
-        request.durationSeconds !== undefined &&
-        request.durationSeconds <= 30
-      ) {
-        model = "lyria-3-clip-preview";
-      }
+    // 默认模型策略：多轮改曲或携带器乐参考轨走 lyria-4；<=30s 短片且无图走 lyria-3-clip-preview；其余走 lyria-3.5
+    const model: LyriaApiModelId = resolveDefaultGeminiApiModel({
+      apiModel: request.apiModel,
+      previousInteractionId: request.previousInteractionId,
+      referenceAudioPath: request.referenceAudioPath,
+      matchImagePath: request.matchImagePath,
+      durationSeconds: request.durationSeconds
+    });
+
+    if (request.matchImagePath && request.referenceAudioPath) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: "Cannot combine --match-image and --reference-audio in a single Gemini API request.",
+        charged: "no",
+        next_action: 'Use --match-image with "lyria-3.5" or --reference-audio with "lyria-4", not both.'
+      });
     }
 
     let imageInput: { mimeType: string; data: string } | null = null;
-    if (request.matchImagePath) {
+    let audioInput: { mimeType: "audio/wav" | "audio/mpeg"; data: string } | null = null;
+
+    if (request.referenceAudioPath) {
+      if (model !== "lyria-4") {
+        throw new FlowMusicError({
+          code: "INVALID_CONFIG",
+          message: `Official model "${model}" does not accept instrumental reference audio; use "lyria-4".`,
+          charged: "no",
+          next_action: 'Pass --api-model lyria-4 (or omit --api-model) when using --reference-audio.'
+        });
+      }
+      const loadedAudio = readReferenceAudioAsBase64(request.referenceAudioPath);
+      const probedDuration = await probeAudioDurationSeconds(loadedAudio.resolvedPath);
+      if (probedDuration !== undefined && (probedDuration < 3 || probedDuration > 300)) {
+        throw new FlowMusicError({
+          code: "INVALID_CONFIG",
+          message: `Reference audio duration (${probedDuration}s) is outside Lyria 4's supported 3s..300s window.`,
+          charged: "no",
+          next_action: "Trim or choose a purely instrumental reference clip between 3 seconds and 5 minutes."
+        });
+      }
+      audioInput = { mimeType: loadedAudio.mimeType, data: loadedAudio.data };
+    } else if (request.matchImagePath) {
       if (model === "lyria-4") {
         throw new FlowMusicError({
           code: "INVALID_CONFIG",
@@ -476,14 +530,28 @@ export class GeminiApiAdapter implements MusicProviderAdapter {
     }
     const finalPrompt = segments.join(", ");
 
+    let interactionInput: unknown = finalPrompt;
+    if (audioInput) {
+      interactionInput = [
+        { type: "text", text: finalPrompt },
+        { type: "audio", data: audioInput.data, mime_type: audioInput.mimeType }
+      ];
+    } else if (imageInput) {
+      interactionInput = [
+        { type: "text", text: finalPrompt },
+        { type: "image", data: imageInput.data, mime_type: imageInput.mimeType }
+      ];
+    }
+
+    // 实网验证：Google Interactions API 的 response_format.mime_type 仅接受 "audio/mp3" 或 "audio/wav"（传 "audio/mpeg" 会报 HTTP 400）
+    const requestedAudioMime = format === "wav" ? "audio/wav" : "audio/mp3";
     const requestPayload: Record<string, unknown> = {
       model,
-      input: imageInput
-        ? [
-            { type: "text", text: finalPrompt },
-            { type: "image", data: imageInput.data, mime_type: imageInput.mimeType }
-          ]
-        : finalPrompt
+      input: interactionInput,
+      response_format: {
+        type: "audio",
+        mime_type: requestedAudioMime
+      }
     };
     if (request.previousInteractionId) {
       requestPayload.previous_interaction_id = normalizeTrackIdToInteractionId(
@@ -528,9 +596,32 @@ export class GeminiApiAdapter implements MusicProviderAdapter {
       });
     }
     if (response.status === 429) {
+      let upstreamReason = "";
+      try {
+        const errPayload = JSON.parse(response.bodyText) as { error?: { message?: unknown } };
+        if (typeof errPayload?.error?.message === "string") {
+          upstreamReason = errPayload.error.message.trim();
+        }
+      } catch {
+        // 非 JSON 429 响应体静默回退默认文案
+      }
+
+      const isFreeTierZeroQuota = /free\s*tier|limit:\s*0\b/i.test(upstreamReason);
+      if (isFreeTierZeroQuota) {
+        throw new FlowMusicError({
+          code: "RATE_LIMITED",
+          message: `Gemini API Lyria models require a Paid Tier Google AI Studio project (Free Tier quota is 0 for "${model}"): ${upstreamReason.slice(0, 240)}`,
+          charged: "no",
+          next_action:
+            "Upgrade your Google AI Studio project to Paid Tier at https://aistudio.google.com/rate-limit, or switch --provider to free \"gemini-music\" / browser \"flowmusic\"."
+        });
+      }
+
       throw new FlowMusicError({
         code: "RATE_LIMITED",
-        message: `Gemini Interactions API rate limit exceeded (HTTP 429).`,
+        message: upstreamReason
+          ? `Gemini Interactions API rate limit exceeded (HTTP 429): ${upstreamReason.slice(0, 240)}`
+          : "Gemini Interactions API rate limit exceeded (HTTP 429).",
         charged: "no",
         next_action: "Wait before retrying or switch --provider to gemini-music / flowmusic."
       });
@@ -597,11 +688,18 @@ export class GeminiApiAdapter implements MusicProviderAdapter {
       format
     });
 
+    let songPlanPath: string | undefined;
     if (resolvedOut) {
       writeAudioFileAtomic(resolvedOut, audioBuffer);
+      if (request.savePlan && extracted.songPlan) {
+        songPlanPath = `${resolvedOut}.plan.md`;
+        writeTextFileAtomic(songPlanPath, `${extracted.songPlan}\n`);
+      }
     }
 
     const title = request.title?.trim() || "Lyria Track";
+    const provenance = buildTrackProvenance("gemini-api", model);
+    const estimatedUsdCost = getEstimatedGeminiApiUsdCost(model);
     return {
       provider: "gemini-api",
       tracks: [
@@ -612,10 +710,14 @@ export class GeminiApiAdapter implements MusicProviderAdapter {
           mimeType: extracted.mimeType,
           ...(resolvedOut ? { localPath: resolvedOut } : {}),
           operationId: extracted.interactionId,
-          instrumental: prepared.instrumental
+          instrumental: prepared.instrumental,
+          ...(extracted.songPlan ? { songPlan: extracted.songPlan } : {}),
+          ...(songPlanPath ? { songPlanPath } : {}),
+          provenance
         }
       ],
       creditsUsed: request.estimatedCredits ?? 1,
+      estimatedUsdCost,
       ...(resolvedOut
         ? {
             gflowAudio: buildGflowAudioHandoff({
@@ -625,7 +727,8 @@ export class GeminiApiAdapter implements MusicProviderAdapter {
               format,
               mimeType: extracted.mimeType,
               instrumental: prepared.instrumental,
-              provider: "gemini-api"
+              provider: "gemini-api",
+              provenance
             })
           }
         : {})

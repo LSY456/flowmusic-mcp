@@ -73,6 +73,13 @@ export const GenerateMusicInputShape = {
     .min(1)
     .optional()
     .describe("Optional local reference image (.jpg/.png/.webp) for multimodal image-to-music via official gemini-api"),
+  referenceAudioPath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Optional local purely instrumental reference audio (.wav/.mp3, 3s..300s) for Lyria 4 conditioning via official gemini-api"
+    ),
   apiModel: LyriaApiModelSchema.optional().describe(
     "Optional official Gemini API Lyria model when provider is gemini-api: lyria-3-clip-preview, lyria-3.5, or lyria-4"
   ),
@@ -81,6 +88,12 @@ export const GenerateMusicInputShape = {
     .min(1)
     .optional()
     .describe("Optional previous interaction ID for multi-turn track editing on official gemini-api (lyria-4)"),
+  savePlan: z
+    .boolean()
+    .optional()
+    .describe(
+      "If true and outputPath/outputDir is set, save Lyria 4's structured Markdown Song Plan & lyrics to <audio>.plan.md"
+    ),
   seamlessLoop: z
     .boolean()
     .optional()
@@ -301,9 +314,11 @@ export const ScoreVideoInputShape = {
 export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape).transform((val) => {
   const defaultCredits =
     val.provider === "auto"
-      ? val.tier === "studio" || val.format === "wav"
-        ? DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK
-        : 0
+      ? val.referenceAudioPath || val.matchImagePath
+        ? getDefaultEstimatedCredits("gemini-api")
+        : val.tier === "studio" || val.format === "wav"
+          ? DEFAULT_FLOW_MUSIC_CREDITS_PER_TRACK
+          : 0
       : getDefaultEstimatedCredits(val.provider);
   return {
     ...val,

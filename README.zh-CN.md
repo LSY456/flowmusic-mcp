@@ -30,7 +30,9 @@
 ## 核心特性
 
 - **零本地 C++ 编译依赖**：纯 Node.js 22+ ESM + TypeScript，跨 Windows / macOS / Linux 开箱即用。
-- **复用本机 Chrome / Edge**：使用独立持久化 `--user-data-dir`（`~/.flowmusic-mcp/chrome-profile`）并支持 MCP 空闲会话池复用（`FLOW_MUSIC_BROWSER_IDLE_MS`），不自动下载 150MB Chromium。
+- **三引擎融合（`flowmusic`、`gemini-music` 与官方无头 `gemini-api`）**：
+  - 浏览器通道复用本机 Chrome / Edge（独立持久化 `~/.flowmusic-mcp/chrome-profile`，免下载 150MB Chromium）接入 **Flow Music**（`5 积分`，MP3/WAV）与 **Gemini Music**（`0 积分`，MP3）。
+  - 官方无头 **Gemini Interactions API**（`/v1beta/interactions`，配置 `GEMINI_API_KEY` 免浏览器运行）：支持 `lyria-3-clip-preview`、`lyria-3.5`（`--match-image` 多模态看图生曲）及 **`lyria-4`**（原生 `audio/wav` 输出契约、`--reference-audio` 纯器乐参考扩写、`--previous-interaction-id` 多轮精修、结构化 `songPlan` 与 `--save-plan` 侧车落盘、`estimatedUsdCost` 美元成本预估与 SynthID/C2PA `provenance` 溯源标签）。
 - **统一代理与凭据脱敏**：按 `FLOW_MUSIC_PROXY` → `GFLOW_CLI_BROWSER_PROXY` → `HTTPS_PROXY` 优先级走代理，日志、`doctor` 与 MCP 输出自动脱敏代理账号密码。
 - **积分与并发安全内核**：
   - 单 Worker 串行队列（`SerialTaskQueue`），对 `billed: true` 任务**严格禁止自动重试**。
@@ -42,7 +44,7 @@
   - 基于本机 `ffmpeg` / `ffprobe` 实现 `--fit-duration`（精准裁剪 + 平滑末尾淡出）、`--target-lufs`（人声配乐响度规范化，如 `-20 LUFS`，单次转码锁定 `48 kHz`）以及自动时长回填。
 - **抗漂移探测与 MCP 生态体验**：
   - `flowmusic doctor --deep`：零积分只读金丝雀探测（`PASS` / `DRIFT` / `AUTH_REQUIRED` / `NETWORK_ERROR`）。
-  - 10 个带标准 `ToolAnnotations`（`readOnlyHint` / `destructiveHint`）的 MCP 工具，支持异步两步 `flowmusic_submit` + `flowmusic_job_status`（进程重启后可按 `jobId` 回查本地账本）与 `notifications/progress` 进度通知。
+  - 14 个带标准 `ToolAnnotations`（`readOnlyHint` / `destructiveHint`）的 MCP 工具（`--no-spend` 下保留 11 个零花费工具），支持 Streamable HTTP MCP（`flowmusic mcp --http`）、本地资产试听网页（`flowmusic preview`）、异步 `flowmusic_submit` + `flowmusic_job_status`、多片段 PV 自动分镜配乐（`flowmusic score --clips`）与零依赖节拍点检测（`flowmusic beats`）。
   - 随发布包内置 Agent Skill（[`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)）。
 
 ---

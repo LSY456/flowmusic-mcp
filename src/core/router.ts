@@ -23,6 +23,8 @@ export interface ResolveProviderRouteOptions {
   hasLocalBrowser?: boolean;
   /** 是否携带了参考图片（--match-image，仅官方 gemini-api lyria-3.5 / clip 原生支持） */
   hasImageReference?: boolean;
+  /** 是否携带了纯器乐参考音频（--reference-audio，仅官方 gemini-api lyria-4 原生支持） */
+  hasAudioReference?: boolean;
 }
 
 function wantsWavOutput(format?: AudioFormat, outputPath?: string): boolean {
@@ -68,6 +70,26 @@ export function resolveProviderRoute(options: ResolveProviderRouteOptions): Rout
   const apiCreditsPerTrack =
     options.estimatedCreditsOverride ?? getDefaultEstimatedCredits("gemini-api");
   const canAffordApi = !options.noSpend && apiCreditsPerTrack * variants <= options.maxCredits;
+
+  if (options.hasAudioReference) {
+    if (!options.hasGeminiApiKey) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: '--reference-audio with --provider auto requires GEMINI_API_KEY (supported by official "gemini-api" lyria-4).',
+        charged: "no",
+        next_action: 'Set GEMINI_API_KEY (or FLOW_MUSIC_GEMINI_API_KEY) to use --reference-audio with Lyria 4.'
+      });
+    }
+    if (canAffordApi) {
+      return {
+        requestedProvider: "auto",
+        resolvedProvider: "gemini-api",
+        tier: options.tier ?? "studio",
+        estimatedCreditsPerTrack: apiCreditsPerTrack,
+        reason: 'Auto router selected headless "gemini-api" (lyria-4) because --reference-audio and GEMINI_API_KEY are present.'
+      };
+    }
+  }
 
   if (options.hasImageReference && options.hasGeminiApiKey && canAffordApi) {
     return {

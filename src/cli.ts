@@ -197,6 +197,8 @@ program
   .option("--fit-duration", "Trim and fade out downloaded audio to exact --duration using local ffmpeg", false)
   .option("--match-video <file>", "Inspect local video duration via ffprobe and auto-fit audio to match it")
   .option("--match-image <file>", "Pass a local reference image (.jpg/.png/.webp) for multimodal BGM generation on gemini-api")
+  .option("--reference-audio <file>", "Pass a local purely instrumental reference clip (.wav/.mp3, 3s..300s) for lyria-4 on gemini-api")
+  .option("--save-plan", "Save structured Markdown Song Plan & lyrics sidecar (<out>.plan.md) when returned by lyria-4", false)
   .option("--seamless-loop", "Create a tail-to-head crossfaded seamless loop (ideal for live wallpapers & 3D loops)", false)
   .option("--loop-crossfade", "Loop and crossfade short tracks to reach a longer target duration", false)
   .option(
@@ -231,8 +233,10 @@ program
       fitDuration: boolean;
       matchVideo?: string;
       matchImage?: string;
+      referenceAudio?: string;
       apiModel?: LyriaApiModelId;
       previousInteractionId?: string;
+      savePlan: boolean;
       seamlessLoop: boolean;
       loopCrossfade: boolean;
       targetLufs?: number;
@@ -257,8 +261,10 @@ program
         fitDuration: opts.fitDuration,
         matchVideo: opts.matchVideo,
         matchImage: opts.matchImage,
+        referenceAudio: opts.referenceAudio,
         apiModel: opts.apiModel,
         previousInteractionId: opts.previousInteractionId,
+        savePlan: opts.savePlan,
         seamlessLoop: opts.seamlessLoop,
         loopCrossfade: opts.loopCrossfade,
         targetLufs: opts.targetLufs,

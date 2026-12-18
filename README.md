@@ -30,7 +30,9 @@ Generated end-to-end with **Antigravity + `gflow-cli` + `flowmusic-mcp`** (`1280
 ## Key Features
 
 - **Zero Native C++ Dependencies**: Pure Node.js 22+ ESM + TypeScript; works out of the box across Windows, macOS, and Linux.
-- **Local Chrome / Edge Reuse**: Connects to your installed browser with an isolated persistent `--user-data-dir` (`~/.flowmusic-mcp/chrome-profile`) and idle browser session pooling (`FLOW_MUSIC_BROWSER_IDLE_MS`) — no 150 MB Chromium download.
+- **Three Providers (`flowmusic`, `gemini-music`, and Headless `gemini-api`)**:
+  - Browser-driven **Flow Music** (`5 credits`, MP3/WAV) and **Gemini Music** (`0 credits`, MP3) reusing your installed Chrome/Edge (`~/.flowmusic-mcp/chrome-profile`, no 150 MB Chromium download).
+  - Official headless **Gemini Interactions API** (`/v1beta/interactions` via `GEMINI_API_KEY`, zero browser): supports `lyria-3-clip-preview`, `lyria-3.5` (`--match-image` multimodal scoring), and **`lyria-4`** (native `audio/wav` `response_format`, `--reference-audio` instrumental conditioning, `--previous-interaction-id` multi-turn edits, Markdown `songPlan` + `--save-plan`, `estimatedUsdCost`, and SynthID/C2PA `provenance`).
 - **Unified Proxy Chain**: Reads `FLOW_MUSIC_PROXY` → `GFLOW_CLI_BROWSER_PROXY` → `HTTPS_PROXY` with automatic credential redaction in logs, `doctor`, and MCP outputs.
 - **Billing & Concurrency Safety Kernel**:
   - Single-worker `SerialTaskQueue`: **never auto-retries** `billed: true` tasks.
@@ -42,7 +44,7 @@ Generated end-to-end with **Antigravity + `gflow-cli` + `flowmusic-mcp`** (`1280
   - `--fit-duration` (trim + smooth fade-out) & `--target-lufs` (voiceover-friendly loudness normalization, e.g. `-20 LUFS`, pinned to `48 kHz` in a single `ffmpeg` pass) plus automatic `ffprobe` duration backfill.
 - **Drift Detection & MCP Ergonomics**:
   - `flowmusic doctor --deep`: zero-credit read-only canary checks (`PASS` / `DRIFT` / `AUTH_REQUIRED` / `NETWORK_ERROR`).
-  - 10 MCP tools with standard `ToolAnnotations` (`readOnlyHint`, `destructiveHint`), async two-step `flowmusic_submit` + `flowmusic_job_status` (with restart-safe ledger fallback), and optional `notifications/progress`.
+  - 14 MCP tools (11 under `--no-spend`) with standard `ToolAnnotations` (`readOnlyHint`, `destructiveHint`), Streamable HTTP MCP (`flowmusic mcp --http`), local library preview UI (`flowmusic preview`), async `flowmusic_submit` + `flowmusic_job_status`, multi-clip PV scoring (`flowmusic score --clips`), and zero-dep beat detection (`flowmusic beats`).
   - Built-in Agent Skill ([`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)) shipped inside the release tarball.
 
 ---

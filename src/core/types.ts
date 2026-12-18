@@ -54,6 +54,16 @@ export interface TrackSummary {
 }
 
 /**
+ * 音轨模型溯源、数字水印与商用授权提示元数据（对齐 gflow-cli 资产审计标准）。
+ */
+export interface TrackProvenance {
+  model: string;
+  synthId: true;
+  c2pa?: boolean;
+  commercialHint: string;
+}
+
+/**
  * 与 gflow-cli（如 gflow_video_assemble / gflow_movie_run）直接对接的音频交接字段。
  */
 export interface GflowAudioHandoff {
@@ -65,6 +75,7 @@ export interface GflowAudioHandoff {
   durationSeconds?: number;
   instrumental?: boolean;
   provider: ProviderId;
+  provenance?: TrackProvenance;
 }
 
 export interface GenerateMusicRequest {
@@ -79,10 +90,14 @@ export interface GenerateMusicRequest {
   matchVideoPath?: string;
   /** 可选：读取本地参考图片（.jpg/.png/.webp）输入给支持多模态的官方 Lyria 模型贴合画面配乐 */
   matchImagePath?: string;
+  /** 可选：读取本地纯器乐参考音频（.wav/.mp3，3s..300s）输入给官方 lyria-4 进行旋律扩写或编曲变奏 */
+  referenceAudioPath?: string;
   /** 可选：指定官方 Gemini API 的 Lyria 模型（lyria-3-clip-preview | lyria-3.5 | lyria-4） */
   apiModel?: LyriaApiModelId;
   /** 可选：官方 Gemini Interactions API 多轮改曲引用的上一次 interaction ID */
   previousInteractionId?: string;
+  /** 可选：当 lyria-4 返回结构化 Song Plan 与歌词时，在输出音频同目录落盘 <out>.plan.md 侧车文件 */
+  savePlan?: boolean;
   /** 可选：启用首尾交叉淡化无缝循环（专为动态壁纸与 3D 摇摆动图消除循环接缝） */
   seamlessLoop?: boolean;
   /** 可选：当原曲短于目标时长时，通过交叉淡化循环平滑延展至目标时长 */
@@ -115,8 +130,11 @@ export interface GenerateDryRunResult {
   fitDuration: boolean;
   matchVideoPath?: string;
   matchImagePath?: string;
+  referenceAudioPath?: string;
   apiModel?: LyriaApiModelId;
   previousInteractionId?: string;
+  savePlan?: boolean;
+  estimatedUsdCost?: number;
   seamlessLoop?: boolean;
   loopCrossfade?: boolean;
   targetLufs?: number;
@@ -136,6 +154,9 @@ export interface GeneratedTrack {
   operationId?: string;
   conversationId?: string;
   instrumental?: boolean;
+  songPlan?: string;
+  songPlanPath?: string;
+  provenance?: TrackProvenance;
 }
 
 export interface GenerateMusicResult {
@@ -144,6 +165,7 @@ export interface GenerateMusicResult {
   tracks: GeneratedTrack[];
   creditsUsed?: number;
   creditsRemaining?: number | null;
+  estimatedUsdCost?: number;
   gflowAudio?: GflowAudioHandoff;
 }
 
@@ -259,6 +281,7 @@ export interface LibraryTrackRecord {
   instrumental?: boolean;
   lufs?: number;
   format?: AudioFormat;
+  provenance?: TrackProvenance;
   favorite: boolean;
   usedCount: number;
   createdAt: string;
