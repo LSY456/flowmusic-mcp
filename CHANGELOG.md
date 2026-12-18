@@ -13,6 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Multi-Clip PV Auto-Scoring & Zero-Dependency Beat Detection (`v1.2`)**:
   - `flowmusic score --clips a.mp4,b.mp4,c.mp4 --video-out pv.mp4` (and MCP `flowmusic_score_video` `clipPaths`): auto-probes each clip's duration via `ffprobe`, builds a multi-scene Cue Sheet, stitches crossfaded BGM, concatenates heterogeneous video clips with normalized resolution, and mixes the final PV in one command.
   - `flowmusic beats <audio> [--out beats.json]` & MCP `flowmusic_beats` (zero credits, available under `--no-spend`): pure TypeScript onset/beat & BPM detection over local `ffmpeg` PCM stream for video cut synchronization.
+- **Ecosystem Packaging & Domain Migration Guard (`v1.3`)**:
+  - `flowmusic plugin install [--target antigravity|claude|cursor|dir] [--no-spend] [--dry-run] [--force]`: one-command safe assembly of `plugin.json`, `mcp_config.json`, `assets/logo.svg`, and `skills/flowmusic-bgm/SKILL.md` (never touches host `config.json`).
+  - Early-warning Flow Music domain migration detector (`detectFlowMusicDomainMigration`) inside `doctor --deep` to alert immediately if `flowmusic.app` redirects to `flow.google.com` or another merged host.
 
 ## [1.0.0] - 2026-12-17
 

@@ -221,6 +221,52 @@ function isSameOriginUrl(currentUrl: string, targetBaseUrl: string): boolean {
 }
 
 /**
+ * 检测 Flow Music 是否已发生上游域名迁移（例如从 flowmusic.app 重定向至 flow.google.com 或 labs.google）。
+ * Google 登录跳转页（accounts.google.com）与初始空白页不视为迁移。
+ */
+export function detectFlowMusicDomainMigration(
+  currentUrl: string,
+  expectedBaseUrl = FLOW_MUSIC_BASE_URL
+): { migrated: boolean; currentHost?: string; detail: string } {
+  if (!currentUrl || currentUrl === "about:blank") {
+    return { migrated: false, detail: `No cross-domain redirect detected (expected ${expectedBaseUrl}).` };
+  }
+
+  let parsedCurrent: URL;
+  let parsedExpected: URL;
+  try {
+    parsedCurrent = new URL(currentUrl);
+    parsedExpected = new URL(expectedBaseUrl);
+  } catch {
+    return { migrated: false, detail: `Unable to parse page URL "${currentUrl}".` };
+  }
+
+  const currentHost = parsedCurrent.hostname.toLowerCase();
+  const expectedHost = parsedExpected.hostname.toLowerCase().replace(/^www\./, "");
+  if (currentHost === expectedHost || currentHost.endsWith(`.${expectedHost}`)) {
+    return {
+      migrated: false,
+      currentHost,
+      detail: `Origin confirmed on ${parsedCurrent.origin}.`
+    };
+  }
+
+  if (currentHost === "accounts.google.com" || currentHost.endsWith(".accounts.google.com")) {
+    return {
+      migrated: false,
+      currentHost,
+      detail: `Redirected to Google sign-in (${currentHost}); session refresh required.`
+    };
+  }
+
+  return {
+    migrated: true,
+    currentHost,
+    detail: `Flow Music redirected to "${parsedCurrent.origin}" (expected "${parsedExpected.origin}"); Google may have merged Flow Music into ${currentHost}. Check for a newer flowmusic-mcp release.`
+  };
+}
+
+/**
  * 从页面 localStorage 读取 Supabase 会话 Token，同时校验 expires_at 防止长驻复用过期 JWT。
  */
 async function readSupabaseTokenFromStorage(
@@ -482,7 +528,15 @@ export class FlowMusicAdapter implements MusicProviderAdapter {
    */
   async healthCheck(page: Page): Promise<ProviderHealthReport> {
     const auth = await this.checkAuth(page);
-    const checks: ProviderHealthCheck[] = [{ name: "auth.session", ok: auth.authenticated, detail: auth.detail }];
+    const currentUrl = typeof page.url === "function" ? page.url() : "";
+    const migration = detectFlowMusicDomainMigration(currentUrl);
+    const checks: ProviderHealthCheck[] = [
+      { name: "domain.migration", ok: !migration.migrated, detail: migration.detail },
+      { name: "auth.session", ok: auth.authenticated, detail: auth.detail }
+    ];
+    if (migration.migrated) {
+      return { provider: "flowmusic", status: "DRIFT", checks };
+    }
     if (!auth.authenticated) {
       return { provider: "flowmusic", status: "AUTH_REQUIRED", checks };
     }

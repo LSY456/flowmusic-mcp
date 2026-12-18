@@ -136,6 +136,7 @@ describe("FlowMusicAdapter.healthCheck", () => {
 
     expect(report.status).toBe("PASS");
     expect(report.checks.map((check) => check.name)).toEqual([
+      "domain.migration",
       "auth.session",
       "billing.credits",
       "clips.history",
