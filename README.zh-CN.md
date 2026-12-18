@@ -21,6 +21,10 @@
 
 > 点击上方预览图（或直接 [查看 / 下载 8 秒带配乐 MP4 成片](https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/elysia_wallpaper_v3_raw_with_bgm.mp4)）试听由 `flowmusic-mcp` 替换后的高品质配乐效果。
 
+**24 秒原创长音频实机试听（纯音频，`-16 LUFS`、`48 kHz`）**：
+- **整首 24 秒交响主配乐（Flow Music Studio）**：[在线试听 / 下载 `celestial_observatory_symphony_24s.mp3`](https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/celestial_observatory_symphony_24s.mp3)
+- **三幕自动交叉淡化 24 秒长配乐（`flowmusic score --clips`，Gemini Music 0 积分生成）**：[在线试听 / 下载 `celestial_score_3acts_24s.mp3`](https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/celestial_score_3acts_24s.mp3)
+
 ---
 
 ## 核心特性
@@ -66,10 +70,10 @@ flowchart LR
 
 ```bash
 # 免克隆直接运行
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz doctor
 
 # 或全局安装
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz
 ```
 
 ### 从源码本地构建
@@ -198,7 +202,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz",
         "mcp"
       ],
       "env": {
@@ -219,7 +223,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz",
         "mcp",
         "--no-spend"
       ],

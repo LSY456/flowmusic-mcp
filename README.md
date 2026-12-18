@@ -21,6 +21,10 @@ Generated end-to-end with **Antigravity + `gflow-cli` + `flowmusic-mcp`** (`1280
 
 > Click the preview above (or [download/play the 8s MP4 showcase](https://github.com/LSY456/flowmusic-mcp/releases/download/v0.3.1/elysia_wallpaper_v3_raw_with_bgm.mp4)) to hear the replaced `flowmusic-mcp` soundtrack.
 
+**24s Original Long-Audio Showcases (Audio Only, `-16 LUFS`, `48 kHz`)**:
+- **Single-Track 24s Symphony (Flow Music Studio)**: [Play / Download `celestial_observatory_symphony_24s.mp3`](https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/celestial_observatory_symphony_24s.mp3)
+- **3-Act Auto-Crossfaded 24s Cue Score (`flowmusic score --clips`, 0 credits via Gemini Music)**: [Play / Download `celestial_score_3acts_24s.mp3`](https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/celestial_score_3acts_24s.mp3)
+
 ---
 
 ## Key Features
@@ -66,10 +70,10 @@ flowchart LR
 
 ```bash
 # Run directly via npx
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz doctor
 
 # Or install globally
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz
 ```
 
 ### Build from Source
@@ -198,7 +202,7 @@ Both `generate` and `download` return a standardized `gflowAudio` object (`audio
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz",
         "mcp"
       ],
       "env": {
@@ -219,7 +223,7 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.0.0/flowmusic-mcp-1.0.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz",
         "mcp",
         "--no-spend"
       ],

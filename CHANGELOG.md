@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
+Includes the full `v1.1`–`v1.3` feature wave: official headless `gemini-api` Lyria adapter & multimodal image/video scoring, multi-clip PV auto-scoring (`score --clips`) & zero-dependency beat detection (`beats`), one-command plugin assembly (`plugin install`), and Flow Music domain migration guard.
+
 ### Added
 - **Official Headless `gemini-api` Provider & Multimodal Image/Video Scoring (`v1.1`)**:
   - `GeminiApiAdapter` (`src/adapters/gemini-api.ts`): zero-dependency REST client (with HTTP `CONNECT` proxy support) for Google's official Gemini Interactions API (`/v1beta/interactions`) supporting `lyria-3-clip-preview`, `lyria-3.5`, and `lyria-4` (including `previousInteractionId` multi-turn edits and `GET /v1beta/interactions/{id}` re-download) without launching Chrome.
