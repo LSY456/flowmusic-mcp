@@ -7,7 +7,8 @@ import type {
   JobLedgerRecord,
   LibrarySearchResultItem,
   LibraryTrackRecord,
-  ProviderId
+  ProviderId,
+  TrackProvenance
 } from "./types.js";
 
 interface LibraryStoreFile {
@@ -28,6 +29,7 @@ export interface UpsertLibraryTrackInput {
   instrumental?: boolean;
   lufs?: number;
   format?: AudioFormat;
+  provenance?: TrackProvenance;
   favorite?: boolean;
   createdAt?: string;
 }
@@ -189,6 +191,19 @@ export function readLibraryTracks(libraryPath: string): LibraryTrackRecord[] {
       ...(typeof candidate.instrumental === "boolean" ? { instrumental: candidate.instrumental } : {}),
       ...(typeof candidate.lufs === "number" ? { lufs: candidate.lufs } : {}),
       ...(candidate.format === "mp3" || candidate.format === "wav" ? { format: candidate.format } : {}),
+      ...(candidate.provenance &&
+      typeof candidate.provenance === "object" &&
+      typeof candidate.provenance.model === "string" &&
+      typeof candidate.provenance.commercialHint === "string"
+        ? {
+            provenance: {
+              model: candidate.provenance.model,
+              synthId: true,
+              ...(candidate.provenance.c2pa === true ? { c2pa: true } : {}),
+              commercialHint: candidate.provenance.commercialHint
+            }
+          }
+        : {}),
       favorite: Boolean(candidate.favorite),
       usedCount: typeof candidate.usedCount === "number" && candidate.usedCount >= 0 ? candidate.usedCount : 0,
       createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : new Date().toISOString(),
@@ -292,6 +307,11 @@ function mergeOneLibraryRecord(
         ? { lufs: existing.lufs }
         : {}),
     ...(resolvedFormat ? { format: resolvedFormat } : {}),
+    ...(entry.provenance
+      ? { provenance: entry.provenance }
+      : existing?.provenance
+        ? { provenance: existing.provenance }
+        : {}),
     favorite: entry.favorite ?? existing?.favorite ?? false,
     usedCount: existing?.usedCount ?? 0,
     createdAt: existing?.createdAt ?? entry.createdAt ?? now,

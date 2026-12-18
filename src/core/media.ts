@@ -9,10 +9,20 @@ import type {
   AudioFormat,
   BgmPresetId,
   GflowAudioHandoff,
-  ProviderId
+  LyriaApiModelId,
+  ProviderId,
+  TrackProvenance
 } from "./types.js";
 
 const ALLOWED_AUDIO_EXTENSIONS = new Set([".mp3", ".wav", ".m4a", ".ogg", ".aac", ".flac"]);
+
+const REFERENCE_AUDIO_MIME_BY_EXT: Record<string, "audio/wav" | "audio/mpeg"> = {
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg"
+};
+
+/** Lyria 4 器乐参考音频文件大小上限（25 MB），避免 base64 请求体超出 API 网关限制 */
+const MAX_REFERENCE_AUDIO_BYTES = 25 * 1024 * 1024;
 
 export interface BgmPresetDefinition {
   id: BgmPresetId;
@@ -566,6 +576,140 @@ export function writeAudioFileAtomic(targetPath: string, data: Buffer): void {
 }
 
 /**
+ * 原子写入 UTF-8 文本侧车文件（如 Lyria 4 的 <out>.plan.md）：先写同目录临时文件再重命名替换。
+ */
+export function writeTextFileAtomic(targetPath: string, content: string): void {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tempPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+
+  try {
+    fs.writeFileSync(tempPath, content, "utf8");
+    fs.renameSync(tempPath, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+    } catch {
+      // 清理临时文件失败不应掩盖原始写盘异常
+    }
+    throw err;
+  }
+}
+
+/**
+ * 读取并校验传给 Lyria 4 的本地纯器乐参考音频（仅支持 .wav 或 .mp3，大小 1B..25MB）。
+ */
+export function readReferenceAudioAsBase64(audioPath: string): {
+  resolvedPath: string;
+  mimeType: "audio/wav" | "audio/mpeg";
+  data: string;
+} {
+  const resolvedPath = path.resolve(audioPath);
+  const ext = path.extname(resolvedPath).toLowerCase();
+  const mimeType = REFERENCE_AUDIO_MIME_BY_EXT[ext];
+
+  if (!mimeType) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Reference audio "${audioPath}" must be a .wav or .mp3 file (supported by Lyria 4).`,
+      charged: "no",
+      next_action: "Pass a purely instrumental .wav or .mp3 file (3s..300s) to --reference-audio."
+    });
+  }
+
+  if (!fs.existsSync(resolvedPath)) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Reference audio file does not exist: ${resolvedPath}`,
+      charged: "no",
+      next_action: "Verify the --reference-audio / referenceAudioPath file path and retry."
+    });
+  }
+
+  const stat = fs.statSync(resolvedPath);
+  if (stat.size <= 0 || stat.size > MAX_REFERENCE_AUDIO_BYTES) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Reference audio "${resolvedPath}" size (${stat.size} bytes) must be between 1B and 25MB.`,
+      charged: "no",
+      next_action: "Trim or compress the reference audio below 25MB (3s..300s)."
+    });
+  }
+
+  return {
+    resolvedPath,
+    mimeType,
+    data: fs.readFileSync(resolvedPath).toString("base64")
+  };
+}
+
+/**
+ * 统一推导官方 Gemini Interactions API 默认使用的 Lyria 模型（供执行器与 --dry-run 共享）。
+ */
+export function resolveDefaultGeminiApiModel(input: {
+  apiModel?: LyriaApiModelId;
+  previousInteractionId?: string;
+  referenceAudioPath?: string;
+  matchImagePath?: string;
+  durationSeconds?: number;
+}): LyriaApiModelId {
+  if (input.apiModel) {
+    return input.apiModel;
+  }
+  if (input.previousInteractionId || input.referenceAudioPath) {
+    return "lyria-4";
+  }
+  if (!input.matchImagePath && input.durationSeconds !== undefined && input.durationSeconds <= 30) {
+    return "lyria-3-clip-preview";
+  }
+  return "lyria-3.5";
+}
+
+/**
+ * 返回官方 Gemini API 各 Lyria 模型单次请求/轮次的公开美元定价（USD）。
+ */
+export function getEstimatedGeminiApiUsdCost(model: LyriaApiModelId): number {
+  if (model === "lyria-3-clip-preview") {
+    return 0.04;
+  }
+  if (model === "lyria-4") {
+    return 0.1;
+  }
+  return 0.08;
+}
+
+/**
+ * 构造音轨溯源、SynthID 数字水印与商用边界提示元数据。
+ */
+export function buildTrackProvenance(provider: ProviderId, model?: string): TrackProvenance {
+  if (provider === "gemini-api") {
+    const resolvedModel = model || "lyria-3.5";
+    return {
+      model: resolvedModel,
+      synthId: true,
+      ...(resolvedModel === "lyria-4" ? { c2pa: true } : {}),
+      commercialHint: "Paid Gemini API tier; SynthID watermarked."
+    };
+  }
+  if (provider === "flowmusic") {
+    return {
+      model: model || "lyria-flowmusic-web",
+      synthId: true,
+      commercialHint:
+        "Commercial rights require a paid Flow Music / Google AI subscription; free tier is personal non-commercial."
+    };
+  }
+  return {
+    model: model || "lyria-gemini-app",
+    synthId: true,
+    commercialHint:
+      "Subject to Gemini App terms; disclose AI-generated audio when monetizing on platforms like YouTube."
+  };
+}
+
+/**
  * 构造供 gflow-cli 视频合成工具直接消费的音频交接对象。
  */
 export function buildGflowAudioHandoff(input: {
@@ -577,6 +721,7 @@ export function buildGflowAudioHandoff(input: {
   durationSeconds?: number;
   instrumental?: boolean;
   provider: ProviderId;
+  provenance?: TrackProvenance;
 }): GflowAudioHandoff {
   const defaultMime = input.format === "wav" ? "audio/wav" : "audio/mpeg";
   return {
@@ -587,6 +732,7 @@ export function buildGflowAudioHandoff(input: {
     mimeType: input.mimeType || defaultMime,
     durationSeconds: input.durationSeconds,
     instrumental: input.instrumental,
-    provider: input.provider
+    provider: input.provider,
+    provenance: input.provenance ?? buildTrackProvenance(input.provider)
   };
 }

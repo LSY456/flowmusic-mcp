@@ -9,9 +9,13 @@ import { upsertLibraryTracks } from "./library.js";
 import {
   applyBgmPreset,
   assertFfmpegAvailable,
+  buildTrackProvenance,
   buildVariantOutputPath,
   fitAudioDurationWithFfmpeg,
+  getEstimatedGeminiApiUsdCost,
   probeAudioDurationSeconds,
+  readReferenceAudioAsBase64,
+  resolveDefaultGeminiApiModel,
   resolveUniqueAudioOutputPath,
   validateAudioOutputTarget,
   validateTargetLufs
@@ -307,6 +311,15 @@ function validateGenerationPreconditions(options: {
 
   validateAudioOutputTarget(options.request, options.allowedOutputDir);
 
+  if (options.request.matchImagePath && options.request.referenceAudioPath) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "Cannot combine --match-image and --reference-audio in the same generation request.",
+      charged: "no",
+      next_action: 'Use --match-image with "lyria-3.5" or --reference-audio with "lyria-4", not both.'
+    });
+  }
+
   if (options.request.matchImagePath) {
     readImageFileAsBase64(options.request.matchImagePath);
     if (options.request.apiModel === "lyria-4") {
@@ -317,6 +330,35 @@ function validateGenerationPreconditions(options: {
         next_action: 'Change --api-model to "lyria-3.5" or omit --api-model when passing --match-image.'
       });
     }
+  }
+
+  if (options.request.referenceAudioPath) {
+    readReferenceAudioAsBase64(options.request.referenceAudioPath);
+    if (options.request.provider !== "gemini-api") {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `--reference-audio is only supported by provider "gemini-api" (got "${options.request.provider}").`,
+        charged: "no",
+        next_action: 'Pass --provider gemini-api (or --provider auto with GEMINI_API_KEY set) when using --reference-audio.'
+      });
+    }
+    if (options.request.apiModel && options.request.apiModel !== "lyria-4") {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: `Official model "${options.request.apiModel}" does not support --reference-audio; only "lyria-4" accepts instrumental audio conditioning.`,
+        charged: "no",
+        next_action: 'Use --api-model lyria-4 (or omit --api-model) with --reference-audio.'
+      });
+    }
+  }
+
+  if (options.request.savePlan && !options.request.outputPath && !options.request.outputDir) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: "--save-plan requires --out <file> or --out-dir <dir> so <audio>.plan.md can be saved locally.",
+      charged: "no",
+      next_action: "Add --out ./song.wav or --out-dir ./bgm-output when using --save-plan."
+    });
   }
 
   let resolvedFfmpegPath: string | undefined;
@@ -385,6 +427,15 @@ export function buildGenerateDryRunReport(options: {
     format = "wav";
   }
 
+  const resolvedApiModel =
+    options.request.provider === "gemini-api"
+      ? resolveDefaultGeminiApiModel(options.request)
+      : options.request.apiModel;
+  const estimatedUsdCost =
+    options.request.provider === "gemini-api" && resolvedApiModel
+      ? Math.round(getEstimatedGeminiApiUsdCost(resolvedApiModel) * variants * 100) / 100
+      : undefined;
+
   return {
     dryRun: true,
     provider: options.request.provider,
@@ -398,8 +449,11 @@ export function buildGenerateDryRunReport(options: {
     fitDuration: Boolean(options.request.fitDuration),
     ...(options.request.matchVideoPath ? { matchVideoPath: options.request.matchVideoPath } : {}),
     ...(options.request.matchImagePath ? { matchImagePath: options.request.matchImagePath } : {}),
-    ...(options.request.apiModel ? { apiModel: options.request.apiModel } : {}),
+    ...(options.request.referenceAudioPath ? { referenceAudioPath: options.request.referenceAudioPath } : {}),
+    ...(resolvedApiModel ? { apiModel: resolvedApiModel } : {}),
     ...(options.request.previousInteractionId ? { previousInteractionId: options.request.previousInteractionId } : {}),
+    ...(options.request.savePlan ? { savePlan: true } : {}),
+    ...(estimatedUsdCost !== undefined ? { estimatedUsdCost } : {}),
     ...(options.request.seamlessLoop ? { seamlessLoop: true } : {}),
     ...(options.request.loopCrossfade ? { loopCrossfade: true } : {}),
     ...(options.request.targetLufs !== undefined ? { targetLufs: options.request.targetLufs } : {}),
@@ -444,6 +498,8 @@ export async function runTrackedGenerationBatch(options: {
   const completedTracks: GeneratedTrack[] = [];
   let totalCreditsUsed = 0;
   let hasCreditsUsed = false;
+  let totalEstimatedUsdCost = 0;
+  let hasEstimatedUsdCost = false;
   let lastCreditsRemaining: number | null | undefined;
   let primaryGflowAudio: GenerateMusicResult["gflowAudio"];
 
@@ -486,6 +542,10 @@ export async function runTrackedGenerationBatch(options: {
       if (result.creditsUsed !== undefined) {
         totalCreditsUsed += result.creditsUsed;
         hasCreditsUsed = true;
+      }
+      if (result.estimatedUsdCost !== undefined) {
+        totalEstimatedUsdCost += result.estimatedUsdCost;
+        hasEstimatedUsdCost = true;
       }
       if (result.creditsRemaining !== undefined) {
         lastCreditsRemaining = result.creditsRemaining;
@@ -570,6 +630,12 @@ export async function runTrackedGenerationBatch(options: {
         }
       }
 
+      for (const track of result.tracks) {
+        if (!track.provenance) {
+          track.provenance = buildTrackProvenance(track.provider);
+        }
+      }
+
       completedTracks.push(...result.tracks);
       if (!primaryGflowAudio && result.gflowAudio) {
         primaryGflowAudio = result.gflowAudio;
@@ -594,7 +660,8 @@ export async function runTrackedGenerationBatch(options: {
               bgmPreset: variantRequest.bgmPreset,
               instrumental: track.instrumental ?? prepared.instrumental,
               lufs: variantRequest.targetLufs,
-              format: variantRequest.format
+              format: variantRequest.format,
+              provenance: track.provenance
             }))
           );
         } catch {
@@ -663,6 +730,9 @@ export async function runTrackedGenerationBatch(options: {
     tracks: completedTracks,
     ...(hasCreditsUsed ? { creditsUsed: totalCreditsUsed } : {}),
     ...(lastCreditsRemaining !== undefined ? { creditsRemaining: lastCreditsRemaining } : {}),
+    ...(hasEstimatedUsdCost
+      ? { estimatedUsdCost: Math.round(totalEstimatedUsdCost * 100) / 100 }
+      : {}),
     ...(primaryGflowAudio ? { gflowAudio: primaryGflowAudio } : {})
   };
 }

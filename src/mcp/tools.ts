@@ -566,7 +566,8 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
               durationSeconds: result.gflowAudio?.durationSeconds,
               instrumental: result.gflowAudio?.instrumental,
               lufs: args.targetLufs,
-              format: result.gflowAudio?.format ?? args.format
+              format: result.gflowAudio?.format ?? args.format,
+              provenance: result.gflowAudio?.provenance
             });
           } catch {
             // 资产库索引写入失败不影响已下载音频返回
@@ -707,7 +708,8 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             estimatedCreditsOverride: args.estimatedCredits,
             hasGeminiApiKey: Boolean(deps.config.geminiApiKey),
             hasLocalBrowser: Boolean(localBrowser),
-            hasImageReference: Boolean(args.matchImagePath)
+            hasImageReference: Boolean(args.matchImagePath),
+            hasAudioReference: Boolean(args.referenceAudioPath)
           });
           const resolvedProvider = route.resolvedProvider;
           const adapter = deps.registry.get(resolvedProvider);
@@ -807,7 +809,8 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             estimatedCreditsOverride: args.estimatedCredits,
             hasGeminiApiKey: Boolean(deps.config.geminiApiKey),
             hasLocalBrowser: Boolean(localBrowser),
-            hasImageReference: Boolean(args.matchImagePath)
+            hasImageReference: Boolean(args.matchImagePath),
+            hasAudioReference: Boolean(args.referenceAudioPath)
           });
           const resolvedProvider = route.resolvedProvider;
           const adapter = deps.registry.get(resolvedProvider);
