@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { runAuthLogin, runAuthStatus } from "./commands/auth.js";
+import { runBeatCutCommand } from "./commands/beat-cut.js";
 import { runBeatsCommand } from "./commands/beats.js";
 import { runCreditsCommand } from "./commands/credits.js";
 import { runDoctor } from "./commands/doctor.js";
@@ -552,6 +553,51 @@ program
         minInterval: opts.minInterval,
         sensitivity: opts.sensitivity,
         maxBeats: opts.maxBeats
+      });
+    }
+  );
+
+program
+  .command("beat-cut")
+  .description("Auto-cut and assemble multiple video clips synced to BGM beat/downbeat timestamps via local ffmpeg (zero credits)")
+  .requiredOption("--clips <files>", "Comma-separated local video clips (e.g. a.mp4,b.mp4,c.mp4)")
+  .requiredOption("--bgm <file>", "Input BGM audio file (.mp3/.wav/...)")
+  .requiredOption("-o, --out <file>", "Destination video output path (.mp4/.mov/.mkv/.webm)")
+  .option("--min-cut-interval <seconds>", "Minimum seconds between adjacent video cuts (default: 1.5)", (v) =>
+    parseCliNonNegativeNumber(v, "--min-cut-interval")
+  )
+  .option("--downbeats-only", "Cut video clips only on strong downbeats (every 4th beat)", false)
+  .option("--max-duration <seconds>", "Optional maximum output duration in seconds", (v) =>
+    parseCliPositiveInt(v, "--max-duration")
+  )
+  .option("--sensitivity <n>", "Adaptive onset threshold sensitivity multiplier (default: 1.35)", (v) =>
+    parseCliNonNegativeNumber(v, "--sensitivity")
+  )
+  .option(
+    "--target-lufs <lufs>",
+    "Optional BGM loudness normalization target LUFS (-40..-5, e.g. --target-lufs=-16)",
+    (v) => parseCliTargetLufs(v, "--target-lufs")
+  )
+  .action(
+    async (opts: {
+      clips: string;
+      bgm: string;
+      out: string;
+      minCutInterval?: number;
+      downbeatsOnly: boolean;
+      maxDuration?: number;
+      sensitivity?: number;
+      targetLufs?: number;
+    }) => {
+      await runBeatCutCommand({
+        clips: opts.clips,
+        bgm: opts.bgm,
+        out: opts.out,
+        minCutInterval: opts.minCutInterval,
+        downbeatsOnly: opts.downbeatsOnly,
+        maxDuration: opts.maxDuration,
+        sensitivity: opts.sensitivity,
+        targetLufs: opts.targetLufs
       });
     }
   );

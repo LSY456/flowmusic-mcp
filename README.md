@@ -44,7 +44,7 @@ Generated end-to-end with **Antigravity + `gflow-cli` + `flowmusic-mcp`** (`1280
   - `--fit-duration` (trim + smooth fade-out) & `--target-lufs` (voiceover-friendly loudness normalization, e.g. `-20 LUFS`, pinned to `48 kHz` in a single `ffmpeg` pass) plus automatic `ffprobe` duration backfill.
 - **Drift Detection & MCP Ergonomics**:
   - `flowmusic doctor --deep`: zero-credit read-only canary checks (`PASS` / `DRIFT` / `AUTH_REQUIRED` / `NETWORK_ERROR`).
-  - 14 MCP tools (11 under `--no-spend`) with standard `ToolAnnotations` (`readOnlyHint`, `destructiveHint`), Streamable HTTP MCP (`flowmusic mcp --http`), local library preview UI (`flowmusic preview`), async `flowmusic_submit` + `flowmusic_job_status`, multi-clip PV scoring (`flowmusic score --clips`), and zero-dep beat detection (`flowmusic beats`).
+  - 15 MCP tools (12 under `--no-spend`) with standard `ToolAnnotations` (`readOnlyHint`, `destructiveHint`), Streamable HTTP MCP (`flowmusic mcp --http`), local library preview UI (`flowmusic preview`), async `flowmusic_submit` + `flowmusic_job_status`, multi-clip PV scoring (`flowmusic score --clips` / `--gflow-manifest` / `--single-arc`), zero-dep beat detection (`flowmusic beats`), and beat-synced auto-cut (`flowmusic beat-cut`).
   - Built-in Agent Skill ([`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)) shipped inside the release tarball.
 
 ---
