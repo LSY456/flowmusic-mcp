@@ -6,6 +6,7 @@ import { resolveWorkingPage } from "../browser/session-pool.js";
 import { resolveRuntimeConfig } from "../config/env.js";
 import { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError } from "../core/errors.js";
+import { loadGflowManifestForScore } from "../core/gflow-manifest.js";
 import { SerialTaskQueue } from "../core/queue.js";
 import {
   buildCueSegmentsFromClips,
@@ -82,6 +83,8 @@ function loadCueSegmentsFromPlanFile(planPath: string): {
 export async function runScoreCommand(options: {
   plan?: string;
   clips?: string;
+  gflowManifest?: string;
+  singleArc?: boolean;
   prompt?: string;
   bgmPreset?: BgmPresetId;
   instrumental?: boolean;
@@ -101,12 +104,12 @@ export async function runScoreCommand(options: {
   headed?: boolean;
   userDataDir?: string;
 }): Promise<void> {
-  if (!options.plan && !options.clips) {
+  if (!options.plan && !options.clips && !options.gflowManifest) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",
-      message: "Either --plan <cue.json> or --clips <a.mp4,b.mp4,...> is required.",
+      message: "Either --plan <cue.json>, --clips <a.mp4,b.mp4,...>, or --gflow-manifest <movie.toml> is required.",
       charged: "no",
-      next_action: "Pass --plan ./cue.json or --clips ./clip1.mp4,./clip2.mp4."
+      next_action: "Pass --plan ./cue.json, --clips ./clip1.mp4,./clip2.mp4, or --gflow-manifest ./movie.toml."
     });
   }
 
@@ -121,7 +124,16 @@ export async function runScoreCommand(options: {
 
   let clipPaths: string[] | undefined;
   let planFile: ReturnType<typeof loadCueSegmentsFromPlanFile>;
-  if (options.plan) {
+  if (options.gflowManifest) {
+    const loaded = await loadGflowManifestForScore({
+      manifestPath: options.gflowManifest,
+      bgmPreset: options.bgmPreset,
+      instrumental: options.instrumental,
+      promptOverride: options.prompt
+    });
+    clipPaths = loaded.clipPaths;
+    planFile = { segments: loaded.segments };
+  } else if (options.plan) {
     planFile = loadCueSegmentsFromPlanFile(options.plan);
   } else {
     clipPaths = (options.clips ?? "")
@@ -149,6 +161,7 @@ export async function runScoreCommand(options: {
     tier: options.tier ?? planFile.tier,
     format: options.format ?? planFile.format,
     reuseLocal: options.reuseLocal ?? planFile.reuseLocal ?? true,
+    singleArc: options.singleArc,
     clipPaths,
     videoPath: options.video,
     mixedVideoOutputPath: options.videoOut,

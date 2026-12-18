@@ -561,7 +561,9 @@ program
   .description("Orchestrate a multi-scene Cue Sheet (or --clips video list) into one crossfaded BGM track & optional PV video")
   .option("--plan <file>", "Path to JSON cue sheet plan file")
   .option("--clips <files>", "Comma-separated local video clips (e.g. a.mp4,b.mp4,c.mp4) to auto-probe durations & stitch PV")
-  .option("--prompt <text>", "Optional prompt for --clips mode (use '|' to separate per-clip prompts)")
+  .option("--gflow-manifest <file>", "Path to a gflow-cli movie.toml manifest to auto-discover rendered scene clips and prompts")
+  .option("--single-arc", "Collapse all scenes into one unified single-track musical arc (saves credits & keeps consistent key/BPM)", false)
+  .option("--prompt <text>", "Optional prompt for --clips / --gflow-manifest mode (use '|' to separate per-clip prompts)")
   .option("--bgm-preset <preset>", "Optional default BGM preset for --clips mode: vlog | cinematic | upbeat | ambient", parseBgmPreset)
   .option("--instrumental", "Request instrumental-only cues in --clips mode")
   .requiredOption("-o, --out <file>", "Destination stitched audio file path (.mp3 or .wav)")
@@ -589,6 +591,8 @@ program
     async (opts: {
       plan?: string;
       clips?: string;
+      gflowManifest?: string;
+      singleArc: boolean;
       prompt?: string;
       bgmPreset?: BgmPresetId;
       instrumental?: boolean;
@@ -611,6 +615,8 @@ program
       await runScoreCommand({
         plan: opts.plan,
         clips: opts.clips,
+        gflowManifest: opts.gflowManifest,
+        singleArc: opts.singleArc,
         prompt: opts.prompt,
         bgmPreset: opts.bgmPreset,
         instrumental: opts.instrumental,

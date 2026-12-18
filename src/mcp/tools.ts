@@ -29,6 +29,7 @@ import {
 import type { SerialTaskQueue } from "../core/queue.js";
 import { resolveProviderRoute } from "../core/router.js";
 import { buildCueSegmentsFromClips, executeCueSheetScore, planCueSheet } from "../core/score.js";
+import { loadGflowManifestForScore } from "../core/gflow-manifest.js";
 import { mixAudioWithVideo, probeVideoMetadata } from "../core/video.js";
 import type { AsyncJobStore } from "./jobs.js";
 import {
@@ -909,26 +910,38 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
       async (args) => {
         try {
           let resolvedSegments = args.segments;
+          let resolvedClipPaths = args.clipPaths;
           if (!resolvedSegments || resolvedSegments.length === 0) {
-            if (!args.clipPaths || args.clipPaths.length === 0) {
+            if (args.gflowManifestPath) {
+              const loaded = await loadGflowManifestForScore({
+                manifestPath: args.gflowManifestPath,
+                bgmPreset: args.bgmPreset,
+                instrumental: args.instrumental,
+                promptOverride: args.prompts?.[0]
+              });
+              resolvedSegments = loaded.segments;
+              resolvedClipPaths = loaded.clipPaths;
+            } else if (args.clipPaths && args.clipPaths.length > 0) {
+              resolvedSegments = await buildCueSegmentsFromClips({
+                clipPaths: args.clipPaths,
+                prompts: args.prompts,
+                bgmPreset: args.bgmPreset,
+                instrumental: args.instrumental
+              });
+            } else {
               throw new FlowMusicError({
                 code: "INVALID_CONFIG",
-                message: "Either segments or clipPaths must be provided to flowmusic_score_video.",
+                message: "Either segments, clipPaths, or gflowManifestPath must be provided to flowmusic_score_video.",
                 charged: "no",
-                next_action: "Pass a non-empty segments array or clipPaths array."
+                next_action: "Pass a non-empty segments array, clipPaths array, or gflowManifestPath."
               });
             }
-            resolvedSegments = await buildCueSegmentsFromClips({
-              clipPaths: args.clipPaths,
-              prompts: args.prompts,
-              bgmPreset: args.bgmPreset,
-              instrumental: args.instrumental
-            });
           }
 
           const scoreRequest = {
             ...args,
-            segments: resolvedSegments
+            segments: resolvedSegments,
+            clipPaths: resolvedClipPaths
           };
 
           if (scoreRequest.dryRun) {
