@@ -44,7 +44,7 @@
   - 基于本机 `ffmpeg` / `ffprobe` 实现 `--fit-duration`（精准裁剪 + 平滑末尾淡出）、`--target-lufs`（人声配乐响度规范化，如 `-20 LUFS`，单次转码锁定 `48 kHz`）以及自动时长回填。
 - **抗漂移探测与 MCP 生态体验**：
   - `flowmusic doctor --deep`：零积分只读金丝雀探测（`PASS` / `DRIFT` / `AUTH_REQUIRED` / `NETWORK_ERROR`）。
-  - 14 个带标准 `ToolAnnotations`（`readOnlyHint` / `destructiveHint`）的 MCP 工具（`--no-spend` 下保留 11 个零花费工具），支持 Streamable HTTP MCP（`flowmusic mcp --http`）、本地资产试听网页（`flowmusic preview`）、异步 `flowmusic_submit` + `flowmusic_job_status`、多片段 PV 自动分镜配乐（`flowmusic score --clips`）与零依赖节拍点检测（`flowmusic beats`）。
+  - 15 个带标准 `ToolAnnotations`（`readOnlyHint` / `destructiveHint`）的 MCP 工具（`--no-spend` 下保留 12 个零花费工具），支持 Streamable HTTP MCP（`flowmusic mcp --http`）、本地资产试听网页（`flowmusic preview`）、异步 `flowmusic_submit` + `flowmusic_job_status`、多片段 PV 自动分镜配乐（`flowmusic score --clips` / `--gflow-manifest` / `--single-arc`）、零依赖节拍点检测（`flowmusic beats`）与节拍自动卡点混剪（`flowmusic beat-cut`）。
   - 随发布包内置 Agent Skill（[`skills/flowmusic-bgm/SKILL.md`](./skills/flowmusic-bgm/SKILL.md)）。
 
 ---

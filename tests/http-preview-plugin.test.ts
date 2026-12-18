@@ -49,7 +49,7 @@ describe("Streamable HTTP MCP server (M4)", () => {
       expect(healthJson.ok).toBe(true);
       expect(healthJson.transport).toBe("streamable-http");
       expect(healthJson.noSpend).toBe(true);
-      expect(healthJson.toolsCount).toBe(11);
+      expect(healthJson.toolsCount).toBe(12);
 
       // 未携带 Token 应返回 401
       const unauthRes = await fetch(running.url, {

@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Beat-Synced Auto-Cut PV Editor (`v1.6`)**:
+  - Added zero-credit `flowmusic beat-cut --clips a.mp4,b.mp4 --bgm track.mp3 --out pv.mp4` CLI command and `flowmusic_beat_cut` MCP tool (available under `--no-spend`; 15 MCP tools total, 12 under `--no-spend`): detects BGM beats/downbeats via local `ffmpeg`, slices and round-robin schedules video clips with non-repeating source offsets, and renders a unified beat-synced PV in a single `ffmpeg` pass.
 - **Native `gflow-cli` `movie.toml` Manifest Integration & Single-Arc Unified Scoring (`v1.5`)**:
   - Added `--gflow-manifest <movie.toml>` (MCP `gflowManifestPath`) on `flowmusic score` / `flowmusic_score_video`: zero-dependency TOML manifest parser (`src/core/gflow-manifest.ts`) that discovers rendered scene clips (from explicit scene paths, sidecar `state.json`/`handoff.json`, or `output_dir`), probes durations via `ffprobe`, and turns scene descriptions into cue prompts.
   - Added `--single-arc` (MCP `singleArc`) on `flowmusic score` / `flowmusic_score_video`: collapses multi-scene cues into one timestamped unified musical arc (`collapseSegmentsToSingleArc`), cutting multi-act credit spend to a single track while guaranteeing consistent key, tempo, and motif across the entire PV.

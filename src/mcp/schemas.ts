@@ -255,6 +255,44 @@ export const BeatsInputShape = {
     .describe("Optional maximum number of beat markers to return")
 };
 
+export const BeatCutInputShape = {
+  clipPaths: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(20)
+    .describe("Ordered list of 1..20 local video clips to cut and sync to the BGM beats"),
+  bgmPath: z.string().min(1).describe("Input BGM audio file path (.mp3/.wav/...)"),
+  outputPath: z.string().min(1).describe("Destination local video output path (.mp4/.mov/.mkv/.webm)"),
+  minCutIntervalSeconds: z
+    .number()
+    .min(0.3)
+    .max(30)
+    .optional()
+    .describe("Minimum seconds between adjacent video cuts (default: 1.5)"),
+  downbeatsOnly: z
+    .boolean()
+    .optional()
+    .describe("Cut video clips only on strong downbeats (every 4th beat)"),
+  maxDurationSeconds: z
+    .number()
+    .positive()
+    .max(600)
+    .optional()
+    .describe("Optional maximum duration in seconds for the output video"),
+  sensitivity: z
+    .number()
+    .min(0.2)
+    .max(5)
+    .optional()
+    .describe("Adaptive onset threshold sensitivity multiplier (default: 1.35)"),
+  targetLufs: z
+    .number()
+    .min(-40)
+    .max(-5)
+    .optional()
+    .describe("Optional BGM loudness normalization target LUFS (-40..-5, e.g. -16)")
+};
+
 export const ScoreVideoInputShape = {
   segments: z
     .array(CueSegmentInputSchema)

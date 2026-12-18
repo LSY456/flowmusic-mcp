@@ -5,6 +5,7 @@ import type { ProviderRegistry } from "../adapters/base.js";
 import { detectLocalBrowser } from "../browser/chrome.js";
 import type { BrowserSessionPool } from "../browser/session-pool.js";
 import { getDefaultEstimatedCredits, type RuntimeConfig } from "../config/env.js";
+import { executeBeatCut } from "../core/beat-cut.js";
 import { detectAudioBeats } from "../core/beats.js";
 import type { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError, isFlowMusicError, toFlowMusicError } from "../core/errors.js";
@@ -33,6 +34,7 @@ import { loadGflowManifestForScore } from "../core/gflow-manifest.js";
 import { mixAudioWithVideo, probeVideoMetadata } from "../core/video.js";
 import type { AsyncJobStore } from "./jobs.js";
 import {
+  BeatCutInputShape,
   BeatsInputShape,
   CreditsInputShape,
   DoctorInputShape,
@@ -157,6 +159,12 @@ export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
     description: "Detect musical beat / onset timestamps and estimated BPM from a local audio file via ffmpeg for video cut synchronization (zero credits).",
     spendsCredits: false,
     annotations: LOCAL_READONLY_ANNOTATIONS
+  },
+  {
+    name: "flowmusic_beat_cut",
+    description: "Auto-cut and assemble multiple local video clips synced to BGM beat/downbeat timestamps via local ffmpeg (zero credits).",
+    spendsCredits: false,
+    annotations: LOCAL_ONLY_WRITE_ANNOTATIONS
   },
   {
     name: "flowmusic_generate",
@@ -674,6 +682,37 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             minIntervalSeconds: args.minIntervalSeconds,
             sensitivity: args.sensitivity,
             maxBeats: args.maxBeats,
+            allowedOutputDir: deps.config.allowedOutputDir
+          });
+          return formatJsonResult({ ok: true, result });
+        } catch (err) {
+          return formatToolError(err, "no");
+        }
+      }
+    );
+    registered.push(meta.name);
+  }
+
+  if (enabledNames.has("flowmusic_beat_cut")) {
+    const meta = METADATA_BY_NAME.get("flowmusic_beat_cut")!;
+    server.registerTool(
+      meta.name,
+      {
+        description: meta.description,
+        inputSchema: BeatCutInputShape,
+        annotations: meta.annotations
+      },
+      async (args) => {
+        try {
+          const result = await executeBeatCut({
+            clipPaths: args.clipPaths,
+            bgmPath: args.bgmPath,
+            outputPath: args.outputPath,
+            minCutIntervalSeconds: args.minCutIntervalSeconds,
+            downbeatsOnly: args.downbeatsOnly,
+            maxDurationSeconds: args.maxDurationSeconds,
+            sensitivity: args.sensitivity,
+            targetLufs: args.targetLufs,
             allowedOutputDir: deps.config.allowedOutputDir
           });
           return formatJsonResult({ ok: true, result });
