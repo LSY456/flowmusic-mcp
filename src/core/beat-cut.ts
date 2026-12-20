@@ -4,12 +4,15 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { detectAudioBeats, type BeatMarker } from "./beats.js";
 import { FlowMusicError } from "./errors.js";
-import { assertFfmpegAvailable, validateTargetLufs } from "./media.js";
+import { assertFfmpegAvailable, validateInputFilePath, validateTargetLufs } from "./media.js";
 import { probeVideoMetadata, validateVideoOutputPath } from "./video.js";
 
 const execFileAsync = promisify(execFile);
 
 const MAX_BEAT_CUT_CLIPS = 20;
+
+/** 单次 FFmpeg 滤镜图允许的最大卡点切段数，防止长音频+极小间隔撑爆句柄与命令行长度上限 */
+export const MAX_BEAT_CUT_SEGMENTS = 50;
 
 export interface BeatCutPlanSegment {
   index: number;
@@ -92,32 +95,53 @@ export function planBeatCutSegments(options: {
     ? options.beats.filter((b) => b.isDownbeat)
     : options.beats;
 
-  const cutPoints: number[] = [0];
-  let lastCut = 0;
-  const tailGuard = Math.min(0.6, minInterval * 0.5);
+  const selectCutPoints = (intervalSec: number): number[] => {
+    const pts: number[] = [0];
+    let lastCut = 0;
+    const guard = Math.min(0.6, intervalSec * 0.5);
 
-  for (const beat of candidates) {
-    if (beat.timeSeconds <= 0) {
-      continue;
+    for (const beat of candidates) {
+      if (beat.timeSeconds <= 0) {
+        continue;
+      }
+      if (beat.timeSeconds >= targetDuration - guard) {
+        break;
+      }
+      if (beat.timeSeconds - lastCut >= intervalSec) {
+        const snapped = Math.round(beat.timeSeconds * 1000) / 1000;
+        pts.push(snapped);
+        lastCut = snapped;
+      }
     }
-    if (beat.timeSeconds >= targetDuration - tailGuard) {
-      break;
+
+    // 若音频无明显瞬态重拍（如极平缓环境音），按最小切点间隔均匀切分兜底
+    if (pts.length === 1 && targetDuration > intervalSec * 1.5 && options.clips.length > 1) {
+      const step = Math.max(intervalSec, Math.round((targetDuration / options.clips.length) * 1000) / 1000);
+      for (let t = step; t < targetDuration - guard; t += step) {
+        pts.push(Math.round(t * 1000) / 1000);
+      }
     }
-    if (beat.timeSeconds - lastCut >= minInterval) {
-      const snapped = Math.round(beat.timeSeconds * 1000) / 1000;
-      cutPoints.push(snapped);
-      lastCut = snapped;
+    pts.push(targetDuration);
+    return pts;
+  };
+
+  let cutPoints = selectCutPoints(minInterval);
+  if (cutPoints.length - 1 > MAX_BEAT_CUT_SEGMENTS) {
+    const raisedInterval = Math.max(
+      minInterval,
+      Math.ceil((targetDuration / MAX_BEAT_CUT_SEGMENTS) * 100) / 100
+    );
+    cutPoints = selectCutPoints(raisedInterval);
+    // 极端情况下如仍超出上限（如极长音频叠加首尾残余段），均匀抽样压至上限以内
+    if (cutPoints.length - 1 > MAX_BEAT_CUT_SEGMENTS) {
+      const step = targetDuration / MAX_BEAT_CUT_SEGMENTS;
+      cutPoints = [0];
+      for (let k = 1; k < MAX_BEAT_CUT_SEGMENTS; k += 1) {
+        cutPoints.push(Math.round(step * k * 1000) / 1000);
+      }
+      cutPoints.push(targetDuration);
     }
   }
-
-  // 若音频无明显瞬态重拍（如极平缓环境音），按最小切点间隔均匀切分兜底
-  if (cutPoints.length === 1 && targetDuration > minInterval * 1.5 && options.clips.length > 1) {
-    const step = Math.max(minInterval, Math.round((targetDuration / options.clips.length) * 1000) / 1000);
-    for (let t = step; t < targetDuration - tailGuard; t += step) {
-      cutPoints.push(Math.round(t * 1000) / 1000);
-    }
-  }
-  cutPoints.push(targetDuration);
 
   const clipUseCount = new Map<number, number>();
   const segments: BeatCutPlanSegment[] = [];
@@ -182,7 +206,7 @@ export async function executeBeatCut(options: BeatCutOptions): Promise<BeatCutRe
     });
   }
 
-  const resolvedBgm = path.resolve(options.bgmPath);
+  const resolvedBgm = validateInputFilePath(options.bgmPath);
   if (!fs.existsSync(resolvedBgm)) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",

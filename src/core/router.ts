@@ -25,6 +25,8 @@ export interface ResolveProviderRouteOptions {
   hasImageReference?: boolean;
   /** 是否携带了纯器乐参考音频（--reference-audio，仅官方 gemini-api lyria-4 原生支持） */
   hasAudioReference?: boolean;
+  /** 是否显式授权 --provider auto 路由至按美元计费的官方 gemini-api（默认 false，严禁静默切付费 API） */
+  allowPaidApi?: boolean;
 }
 
 function wantsWavOutput(format?: AudioFormat, outputPath?: string): boolean {
@@ -66,10 +68,11 @@ export function resolveProviderRoute(options: ResolveProviderRouteOptions): Rout
     };
   }
 
-  // 多模态看图生曲或无浏览器无头环境下，若已配置 GEMINI_API_KEY 且预算允许，优先路由至官方无头 gemini-api
+  // 多模态看图/音频参考或无浏览器环境下，仅当用户显式开启 --allow-paid-api 时才允许 --provider auto 路由至按美元计费的 gemini-api
   const apiCreditsPerTrack =
     options.estimatedCreditsOverride ?? getDefaultEstimatedCredits("gemini-api");
   const canAffordApi = !options.noSpend && apiCreditsPerTrack * variants <= options.maxCredits;
+  const allowPaidApi = Boolean(options.allowPaidApi);
 
   if (options.hasAudioReference) {
     if (!options.hasGeminiApiKey) {
@@ -77,7 +80,15 @@ export function resolveProviderRoute(options: ResolveProviderRouteOptions): Rout
         code: "INVALID_CONFIG",
         message: '--reference-audio with --provider auto requires GEMINI_API_KEY (supported by official "gemini-api" lyria-4).',
         charged: "no",
-        next_action: 'Set GEMINI_API_KEY (or FLOW_MUSIC_GEMINI_API_KEY) to use --reference-audio with Lyria 4.'
+        next_action: 'Set GEMINI_API_KEY (or FLOW_MUSIC_GEMINI_API_KEY) and pass --allow-paid-api (or --provider gemini-api).'
+      });
+    }
+    if (!allowPaidApi) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: 'Refusing to silently route --provider auto with --reference-audio to paid "gemini-api" without explicit opt-in.',
+        charged: "no",
+        next_action: "Pass --allow-paid-api (or set FLOW_MUSIC_ALLOW_PAID_API=true, or specify --provider gemini-api explicitly)."
       });
     }
     if (canAffordApi) {
@@ -86,29 +97,57 @@ export function resolveProviderRoute(options: ResolveProviderRouteOptions): Rout
         resolvedProvider: "gemini-api",
         tier: options.tier ?? "studio",
         estimatedCreditsPerTrack: apiCreditsPerTrack,
-        reason: 'Auto router selected headless "gemini-api" (lyria-4) because --reference-audio and GEMINI_API_KEY are present.'
+        reason: 'Auto router selected headless "gemini-api" (lyria-4) because --reference-audio, GEMINI_API_KEY, and --allow-paid-api are set.'
       };
     }
   }
 
-  if (options.hasImageReference && options.hasGeminiApiKey && canAffordApi) {
-    return {
-      requestedProvider: "auto",
-      resolvedProvider: "gemini-api",
-      tier: options.tier ?? "studio",
-      estimatedCreditsPerTrack: apiCreditsPerTrack,
-      reason: 'Auto router selected headless "gemini-api" because --match-image multimodal input and GEMINI_API_KEY are present.'
-    };
+  if (options.hasImageReference) {
+    if (!options.hasGeminiApiKey) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: '--match-image with --provider auto requires GEMINI_API_KEY (supported by official "gemini-api" lyria-3.5).',
+        charged: "no",
+        next_action: "Set GEMINI_API_KEY and pass --allow-paid-api (or remove --match-image to use free gemini-music)."
+      });
+    }
+    if (!allowPaidApi) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: 'Refusing to silently route --provider auto with --match-image to paid "gemini-api" without explicit opt-in.',
+        charged: "no",
+        next_action: "Pass --allow-paid-api (or set FLOW_MUSIC_ALLOW_PAID_API=true, or specify --provider gemini-api explicitly)."
+      });
+    }
+    if (canAffordApi) {
+      return {
+        requestedProvider: "auto",
+        resolvedProvider: "gemini-api",
+        tier: options.tier ?? "studio",
+        estimatedCreditsPerTrack: apiCreditsPerTrack,
+        reason: 'Auto router selected headless "gemini-api" because --match-image, GEMINI_API_KEY, and --allow-paid-api are set.'
+      };
+    }
   }
 
-  if (options.hasLocalBrowser === false && options.hasGeminiApiKey && canAffordApi) {
-    return {
-      requestedProvider: "auto",
-      resolvedProvider: "gemini-api",
-      tier: options.tier ?? "studio",
-      estimatedCreditsPerTrack: apiCreditsPerTrack,
-      reason: 'Auto router selected headless "gemini-api" because no local Chrome/Edge was found and GEMINI_API_KEY is configured.'
-    };
+  if (options.hasLocalBrowser === false && options.hasGeminiApiKey) {
+    if (!allowPaidApi) {
+      throw new FlowMusicError({
+        code: "INVALID_CONFIG",
+        message: 'No local Chrome/Edge found, and refusing to silently route --provider auto to paid "gemini-api" without explicit opt-in.',
+        charged: "no",
+        next_action: "Pass --allow-paid-api (or set FLOW_MUSIC_ALLOW_PAID_API=true, or specify --provider gemini-api explicitly)."
+      });
+    }
+    if (canAffordApi) {
+      return {
+        requestedProvider: "auto",
+        resolvedProvider: "gemini-api",
+        tier: options.tier ?? "studio",
+        estimatedCreditsPerTrack: apiCreditsPerTrack,
+        reason: 'Auto router selected headless "gemini-api" because no local Chrome/Edge was found and --allow-paid-api is set.'
+      };
+    }
   }
 
   const effectiveTier: QualityTier = options.tier ?? (wavRequested ? "studio" : "draft");

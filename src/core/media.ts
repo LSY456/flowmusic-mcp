@@ -95,6 +95,82 @@ export function sanitizeFilenameSegment(raw: string): string {
 }
 
 /**
+ * 校验本地输入文件路径是否落在可选的 FLOW_MUSIC_ALLOWED_INPUT_DIR 白名单目录内（含符号链接真实路径校验）。
+ * 作用：防范被提示词注入的 MCP 代理读取本机白名单外的任意图片、音频、视频或清单文件。
+ */
+export function validateInputFilePath(
+  rawInputPath: string,
+  allowedInputDirs?: string | string[] | null
+): string {
+  const resolved = path.resolve(rawInputPath);
+
+  let roots: string[] = [];
+  if (typeof allowedInputDirs === "string" && allowedInputDirs.trim()) {
+    roots = allowedInputDirs
+      .split(/[,;]/)
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0)
+      .map((item) => path.resolve(item));
+  } else if (Array.isArray(allowedInputDirs) && allowedInputDirs.length > 0) {
+    roots = allowedInputDirs.map((item) => path.resolve(item));
+  } else if (allowedInputDirs === undefined) {
+    const envRaw = process.env.FLOW_MUSIC_ALLOWED_INPUT_DIR?.trim();
+    if (envRaw) {
+      roots = envRaw
+        .split(/[,;]/)
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+        .map((item) => path.resolve(item));
+    }
+  }
+
+  if (roots.length === 0) {
+    return resolved;
+  }
+
+  const isInsideRoot = (candidate: string, root: string): boolean => {
+    const rel = path.relative(root, candidate);
+    return !rel.startsWith("..") && !path.isAbsolute(rel);
+  };
+
+  let realCandidate = resolved;
+  if (fs.existsSync(resolved)) {
+    try {
+      realCandidate = fs.realpathSync(resolved);
+    } catch {
+      realCandidate = resolved;
+    }
+  }
+
+  let allowed = false;
+  for (const root of roots) {
+    let realRoot = root;
+    if (fs.existsSync(root)) {
+      try {
+        realRoot = fs.realpathSync(root);
+      } catch {
+        realRoot = root;
+      }
+    }
+    if (isInsideRoot(resolved, root) && isInsideRoot(realCandidate, realRoot)) {
+      allowed = true;
+      break;
+    }
+  }
+
+  if (!allowed) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Input file path "${resolved}" is outside FLOW_MUSIC_ALLOWED_INPUT_DIR (${roots.join(", ")}).`,
+      charged: "no",
+      next_action: "Place input media inside an allowed directory or adjust FLOW_MUSIC_ALLOWED_INPUT_DIR."
+    });
+  }
+
+  return resolved;
+}
+
+/**
  * 校验本地音频写入路径的扩展名与可选沙箱目录边界。
  * 作用：阻止提示词注入借 outputPath 覆盖源码、配置或可执行文件。
  */
@@ -601,12 +677,15 @@ export function writeTextFileAtomic(targetPath: string, content: string): void {
 /**
  * 读取并校验传给 Lyria 4 的本地纯器乐参考音频（仅支持 .wav 或 .mp3，大小 1B..25MB）。
  */
-export function readReferenceAudioAsBase64(audioPath: string): {
+export function readReferenceAudioAsBase64(
+  audioPath: string,
+  allowedInputDirs?: string | string[] | null
+): {
   resolvedPath: string;
   mimeType: "audio/wav" | "audio/mpeg";
   data: string;
 } {
-  const resolvedPath = path.resolve(audioPath);
+  const resolvedPath = validateInputFilePath(audioPath, allowedInputDirs);
   const ext = path.extname(resolvedPath).toLowerCase();
   const mimeType = REFERENCE_AUDIO_MIME_BY_EXT[ext];
 
@@ -668,7 +747,8 @@ export function resolveDefaultGeminiApiModel(input: {
 }
 
 /**
- * 返回官方 Gemini API 各 Lyria 模型单次请求/轮次的公开美元定价（USD）。
+ * 返回官方 Gemini API 各 Lyria 模型单次请求的参考估算美元成本（USD）。
+ * 注意：该值为本地预算守卫参考估算，实际账单以 Google AI Studio 官方实时价目表为准。
  */
 export function getEstimatedGeminiApiUsdCost(model: LyriaApiModelId): number {
   if (model === "lyria-3-clip-preview") {
@@ -681,31 +761,40 @@ export function getEstimatedGeminiApiUsdCost(model: LyriaApiModelId): number {
 }
 
 /**
- * 构造音轨溯源、SynthID 数字水印与商用边界提示元数据。
+ * 构造保守、可核实的音轨溯源与合规参考提示（verified 固定为 false，提醒用户对照官方服务条款核实）。
  */
 export function buildTrackProvenance(provider: ProviderId, model?: string): TrackProvenance {
   if (provider === "gemini-api") {
     const resolvedModel = model || "lyria-3.5";
     return {
       model: resolvedModel,
-      synthId: true,
-      ...(resolvedModel === "lyria-4" ? { c2pa: true } : {}),
-      commercialHint: "Paid Gemini API tier; SynthID watermarked."
+      verified: false,
+      watermarkNote:
+        "Google documents SynthID audio watermarking (and C2PA provenance on newer Lyria releases); not cryptographically verified per file by flowmusic-mcp.",
+      commercialHint:
+        "Review your Google AI Studio Paid Tier billing terms before commercial distribution.",
+      termsUrl: "https://ai.google.dev/gemini-api/terms"
     };
   }
   if (provider === "flowmusic") {
     return {
       model: model || "lyria-flowmusic-web",
-      synthId: true,
+      verified: false,
+      watermarkNote:
+        "AI-generated audio from Google Flow Music may carry digital watermarking; not verified per file by flowmusic-mcp.",
       commercialHint:
-        "Commercial rights require a paid Flow Music / Google AI subscription; free tier is personal non-commercial."
+        "Verify commercial rights under your active Flow Music / Google AI subscription terms before commercial use.",
+      termsUrl: "https://www.flowmusic.app/"
     };
   }
   return {
     model: model || "lyria-gemini-app",
-    synthId: true,
+    verified: false,
+    watermarkNote:
+      "AI-generated audio from Gemini App may carry digital watermarking; not verified per file by flowmusic-mcp.",
     commercialHint:
-      "Subject to Gemini App terms; disclose AI-generated audio when monetizing on platforms like YouTube."
+      "Verify Gemini App terms and platform AI-disclosure rules (e.g. YouTube) before monetizing.",
+    termsUrl: "https://policies.google.com/terms"
   };
 }
 

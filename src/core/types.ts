@@ -54,13 +54,14 @@ export interface TrackSummary {
 }
 
 /**
- * 音轨模型溯源、数字水印与商用授权提示元数据（对齐 gflow-cli 资产审计标准）。
+ * 音轨模型溯源、水印与条款参考提示（verified=false 表示基于公开文档的保守提示，非逐曲验签结果）。
  */
 export interface TrackProvenance {
   model: string;
-  synthId: true;
-  c2pa?: boolean;
+  verified: boolean;
+  watermarkNote: string;
   commercialHint: string;
+  termsUrl: string;
 }
 
 /**
@@ -135,6 +136,7 @@ export interface GenerateDryRunResult {
   previousInteractionId?: string;
   savePlan?: boolean;
   estimatedUsdCost?: number;
+  maxUsd?: number;
   seamlessLoop?: boolean;
   loopCrossfade?: boolean;
   targetLufs?: number;

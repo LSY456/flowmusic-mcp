@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { executeBeatCut, planBeatCutSegments } from "../src/core/beat-cut.js";
+import { executeBeatCut, MAX_BEAT_CUT_SEGMENTS, planBeatCutSegments } from "../src/core/beat-cut.js";
 import { detectFfmpegPath } from "../src/core/media.js";
 import { selectToolsForMode } from "../src/mcp/tools.js";
 
@@ -64,6 +64,21 @@ describe("v1.6: beat-synced auto-cut PV editor (flowmusic beat-cut / flowmusic_b
     // flowmusic_beat_cut 零积分，--no-spend 模式下仍应注册
     const noSpendNames = selectToolsForMode(true).map((t) => t.name);
     expect(noSpendNames).toContain("flowmusic_beat_cut");
+
+    // 极长音频 + 极小切点间隔（600s / 0.3s ≈ 2000 拍）必须被压在 MAX_BEAT_CUT_SEGMENTS 以内
+    const denseBeats = Array.from({ length: 1990 }, (_, i) => ({
+      timeSeconds: Math.round((i + 1) * 0.3 * 1000) / 1000,
+      strength: 0.9,
+      isDownbeat: i % 4 === 0
+    }));
+    const cappedPlan = planBeatCutSegments({
+      beats: denseBeats,
+      totalDurationSeconds: 600,
+      clips,
+      minCutIntervalSeconds: 0.3
+    });
+    expect(cappedPlan.length).toBeLessThanOrEqual(MAX_BEAT_CUT_SEGMENTS);
+    expect(cappedPlan[cappedPlan.length - 1]?.endSeconds).toBe(600);
   });
 
   const ffmpegBin = detectFfmpegPath();

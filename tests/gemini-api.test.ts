@@ -52,13 +52,34 @@ describe("Official Gemini Interactions API Lyria Adapter & Multimodal Scoring (v
     expect(fromOutputs?.mimeType).toBe("audio/wav");
   });
 
-  it("auto-routes to headless gemini-api for multimodal --match-image or browserless CI environments", () => {
+  it("auto-routes to headless gemini-api only with explicit allowPaidApi opt-in (refuses silent paid spend)", () => {
+    // 默认未开启 allowPaidApi 时，绝不静默切到按美元计费的官方 API
+    expect(() =>
+      resolveProviderRoute({
+        provider: "auto",
+        maxCredits: 10,
+        hasGeminiApiKey: true,
+        hasLocalBrowser: true,
+        hasImageReference: true
+      })
+    ).toThrow(/explicit opt-in/i);
+
+    expect(() =>
+      resolveProviderRoute({
+        provider: "auto",
+        maxCredits: 10,
+        hasGeminiApiKey: true,
+        hasLocalBrowser: false
+      })
+    ).toThrow(/explicit opt-in/i);
+
     const imageRoute = resolveProviderRoute({
       provider: "auto",
       maxCredits: 10,
       hasGeminiApiKey: true,
       hasLocalBrowser: true,
-      hasImageReference: true
+      hasImageReference: true,
+      allowPaidApi: true
     });
     expect(imageRoute.resolvedProvider).toBe("gemini-api");
     expect(imageRoute.estimatedCreditsPerTrack).toBe(1);
@@ -67,7 +88,8 @@ describe("Official Gemini Interactions API Lyria Adapter & Multimodal Scoring (v
       provider: "auto",
       maxCredits: 10,
       hasGeminiApiKey: true,
-      hasLocalBrowser: false
+      hasLocalBrowser: false,
+      allowPaidApi: true
     });
     expect(headlessCiRoute.resolvedProvider).toBe("gemini-api");
 

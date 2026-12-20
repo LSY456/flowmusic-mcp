@@ -72,10 +72,14 @@ flowchart LR
 
 ```bash
 # Run directly via npx
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.0.0/flowmusic-mcp-2.0.0.tgz doctor
 
 # Or install globally
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.0.0/flowmusic-mcp-2.0.0.tgz
+
+# Or run headless Docker (Node 22 + FFmpeg, zero browser, for gemini-api & local FFmpeg tools)
+docker build -t flowmusic-mcp .
+docker run --rm -p 3847:3847 -e FLOW_MUSIC_MCP_TOKEN=change-me -e GEMINI_API_KEY=$GEMINI_API_KEY -v "${PWD}/out:/workspace" flowmusic-mcp
 ```
 
 ### Build from Source

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { FlowMusicError } from "./errors.js";
+import { validateInputFilePath } from "./media.js";
 import type { CueSegmentInput } from "./score.js";
 import type { BgmPresetId } from "./types.js";
 import { probeVideoMetadata } from "./video.js";
@@ -257,10 +258,34 @@ function loadSidecarSceneVideoMap(manifestDir: string): Map<string, string> {
   return result;
 }
 
-function listVideosInDir(dirPath: string): string[] {
+const GENERATED_OUTPUT_NAME_PATTERN =
+  /(^|[_\-\s])(pv|final|mixed|scored|beatcut|beat-cut|assembled|output)([_\-\s.]|$)/i;
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 判断视频文件名主干是否精确匹配场景 ID（词边界匹配，避免 "act1" 误命中 "act10.mp4"）。
+ */
+function matchesSceneId(filePath: string, sceneId: string): boolean {
+  const stem = path.parse(filePath).name.toLowerCase();
+  const target = sceneId.trim().toLowerCase();
+  if (!target) {
+    return false;
+  }
+  if (stem === target) {
+    return true;
+  }
+  const boundaryRe = new RegExp(`(^|[^a-z0-9])${escapeRegExp(target)}([^a-z0-9]|$)`);
+  return boundaryRe.test(stem);
+}
+
+function listVideosInDir(dirPath: string, excludePath?: string): string[] {
   if (!fs.existsSync(dirPath)) {
     return [];
   }
+  const resolvedExclude = excludePath ? path.resolve(excludePath) : null;
   const entries = fs.readdirSync(dirPath, { withFileTypes: true });
   const files: string[] = [];
   for (const entry of entries) {
@@ -268,9 +293,17 @@ function listVideosInDir(dirPath: string): string[] {
       continue;
     }
     const ext = path.extname(entry.name).toLowerCase();
-    if (VIDEO_EXTS.has(ext)) {
-      files.push(path.join(dirPath, entry.name));
+    if (!VIDEO_EXTS.has(ext)) {
+      continue;
     }
+    const full = path.join(dirPath, entry.name);
+    if (resolvedExclude && path.resolve(full) === resolvedExclude) {
+      continue;
+    }
+    if (GENERATED_OUTPUT_NAME_PATTERN.test(path.parse(entry.name).name)) {
+      continue;
+    }
+    files.push(full);
   }
   files.sort((a, b) => a.localeCompare(b));
   return files;
@@ -285,9 +318,10 @@ export async function loadGflowManifestForScore(options: {
   bgmPreset?: BgmPresetId;
   instrumental?: boolean;
   promptOverride?: string;
+  excludeOutputPath?: string;
   ffmpegPath?: string;
 }): Promise<LoadedGflowManifestScore> {
-  const resolvedManifest = path.resolve(options.manifestPath);
+  const resolvedManifest = validateInputFilePath(options.manifestPath);
   if (!fs.existsSync(resolvedManifest)) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",
@@ -319,7 +353,8 @@ export async function loadGflowManifestForScore(options: {
   }
 
   const sidecarMap = loadSidecarSceneVideoMap(manifestDir);
-  const discoveredVideos = searchDirs.flatMap((dir) => listVideosInDir(dir));
+  const discoveredVideos = searchDirs.flatMap((dir) => listVideosInDir(dir, options.excludeOutputPath));
+  const usedVideos = new Set<string>();
 
   const clipPaths: string[] = [];
   const segments: CueSegmentInput[] = [];
@@ -346,12 +381,16 @@ export async function loadGflowManifestForScore(options: {
     }
 
     if (!resolvedVideo) {
-      const lowerId = scene.id.toLowerCase();
-      resolvedVideo = discoveredVideos.find((file) => path.parse(file).name.toLowerCase().includes(lowerId));
+      resolvedVideo = discoveredVideos.find(
+        (file) => !usedVideos.has(file) && matchesSceneId(file, scene.id)
+      );
     }
 
     if (!resolvedVideo && discoveredVideos.length === parsed.scenes.length) {
-      resolvedVideo = discoveredVideos[i];
+      const candidate = discoveredVideos[i];
+      if (candidate && !usedVideos.has(candidate)) {
+        resolvedVideo = candidate;
+      }
     }
 
     if (!resolvedVideo) {
@@ -359,7 +398,9 @@ export async function loadGflowManifestForScore(options: {
       continue;
     }
 
-    const meta = await probeVideoMetadata(resolvedVideo, options.ffmpegPath);
+    const safeVideo = validateInputFilePath(resolvedVideo);
+    usedVideos.add(safeVideo);
+    const meta = await probeVideoMetadata(safeVideo, options.ffmpegPath);
     clipPaths.push(meta.videoPath);
 
     const basePrompt =

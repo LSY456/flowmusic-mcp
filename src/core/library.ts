@@ -198,9 +198,16 @@ export function readLibraryTracks(libraryPath: string): LibraryTrackRecord[] {
         ? {
             provenance: {
               model: candidate.provenance.model,
-              synthId: true,
-              ...(candidate.provenance.c2pa === true ? { c2pa: true } : {}),
-              commercialHint: candidate.provenance.commercialHint
+              verified: candidate.provenance.verified === true,
+              watermarkNote:
+                typeof candidate.provenance.watermarkNote === "string"
+                  ? candidate.provenance.watermarkNote
+                  : "AI-generated audio may carry digital watermarking; not verified per file.",
+              commercialHint: candidate.provenance.commercialHint,
+              termsUrl:
+                typeof candidate.provenance.termsUrl === "string"
+                  ? candidate.provenance.termsUrl
+                  : "https://policies.google.com/terms"
             }
           }
         : {}),

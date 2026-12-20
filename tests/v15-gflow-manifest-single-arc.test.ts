@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { BudgetGuard } from "../src/core/budget.js";
 import { loadGflowManifestForScore, parseGflowMovieToml } from "../src/core/gflow-manifest.js";
 import { detectFfmpegPath } from "../src/core/media.js";
-import { collapseSegmentsToSingleArc, planCueSheet } from "../src/core/score.js";
+import {
+  collapseSegmentsToSingleArc,
+  MAX_SINGLE_ARC_PROMPT_CHARS,
+  planCueSheet
+} from "../src/core/score.js";
 
 describe("v1.5: gflow movie.toml manifest loader & --single-arc unified scoring", () => {
   const tempDirs: string[] = [];
@@ -127,6 +131,17 @@ prompt = "Green and violet aurora dancing overhead"
         { id: "s2", prompt: "b", durationSeconds: 10 }
       ])
     ).toThrowError(/cannot be combined with --single-arc/);
+
+    // 12 幕超长描述必须触发长度截断保护并标记 promptTruncated
+    const longActs = Array.from({ length: 12 }, (_, idx) => ({
+      id: `act-${idx + 1}`,
+      title: `Act ${idx + 1}`,
+      prompt: `very detailed orchestral passage ${idx + 1} `.repeat(10),
+      durationSeconds: 10
+    }));
+    const truncated = collapseSegmentsToSingleArc(longActs);
+    expect(truncated.prompt!.length).toBeLessThanOrEqual(MAX_SINGLE_ARC_PROMPT_CHARS);
+    expect(truncated.promptTruncated).toBe(true);
   });
 
   const ffmpegBin = detectFfmpegPath();
@@ -188,6 +203,24 @@ prompt = "Green and violet aurora dancing overhead"
       code: "INVALID_CONFIG",
       charged: "no",
       next_action: expect.stringMatching(/gflow movie run/)
+    });
+
+    // 校验词边界匹配：仅存在 act10.mp4 和成品 final_pv.mp4 时，act1 绝不能误命中它们
+    const dir2 = makeTempDir();
+    const act10 = path.join(dir2, "act10.mp4");
+    const finalPv = path.join(dir2, "final_pv.mp4");
+    fs.copyFileSync(clip1, act10);
+    fs.copyFileSync(clip1, finalPv);
+    const m2 = path.join(dir2, "movie.toml");
+    fs.writeFileSync(
+      m2,
+      ['[[scenes]]', 'id = "act1"', 'prompt = "opening"', '[[scenes]]', 'id = "act10"', 'prompt = "ending"'].join("\n"),
+      "utf8"
+    );
+    await expect(loadGflowManifestForScore({ manifestPath: m2 })).rejects.toMatchObject({
+      code: "INVALID_CONFIG",
+      charged: "no",
+      message: expect.stringContaining("act1")
     });
   }, 30_000);
 });

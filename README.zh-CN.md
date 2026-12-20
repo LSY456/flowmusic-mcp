@@ -72,10 +72,14 @@ flowchart LR
 
 ```bash
 # 免克隆直接运行
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.0.0/flowmusic-mcp-2.0.0.tgz doctor
 
 # 或全局安装
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.0.0/flowmusic-mcp-2.0.0.tgz
+
+# 或使用官方无头 Docker 镜像（内置 Node 22 + FFmpeg，免浏览器运行 gemini-api 与本地剪辑/混音工具）
+docker build -t flowmusic-mcp .
+docker run --rm -p 3847:3847 -e FLOW_MUSIC_MCP_TOKEN=change-me -e GEMINI_API_KEY=$GEMINI_API_KEY -v "${PWD}/out:/workspace" flowmusic-mcp
 ```
 
 ### 从源码本地构建

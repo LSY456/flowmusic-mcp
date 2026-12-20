@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { FlowMusicError } from "./errors.js";
-import { assertFfmpegAvailable, resolveFfprobePath } from "./media.js";
+import { assertFfmpegAvailable, resolveFfprobePath, validateInputFilePath } from "./media.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -22,12 +22,15 @@ const MAX_REFERENCE_IMAGE_BYTES = 15 * 1024 * 1024;
 /**
  * 读取并校验本地参考图片（.jpg/.jpeg/.png/.webp），返回 base64 编码与 MIME 类型。
  */
-export function readImageFileAsBase64(imagePath: string): {
+export function readImageFileAsBase64(
+  imagePath: string,
+  allowedInputDirs?: string | string[] | null
+): {
   resolvedPath: string;
   mimeType: string;
   data: string;
 } {
-  const resolvedPath = path.resolve(imagePath);
+  const resolvedPath = validateInputFilePath(imagePath, allowedInputDirs);
   const ext = path.extname(resolvedPath).toLowerCase();
   const mimeType = IMAGE_MIME_BY_EXT[ext];
 
@@ -71,7 +74,7 @@ export async function extractVideoFrameBase64(
   videoPath: string,
   ffmpegPath?: string
 ): Promise<{ mimeType: "image/jpeg"; data: string } | null> {
-  const resolvedVideo = path.resolve(videoPath);
+  const resolvedVideo = validateInputFilePath(videoPath);
   if (!fs.existsSync(resolvedVideo)) {
     return null;
   }
@@ -199,7 +202,7 @@ export async function probeVideoMetadata(
   videoPath: string,
   ffmpegPath?: string
 ): Promise<VideoMetadata> {
-  const resolved = path.resolve(videoPath);
+  const resolved = validateInputFilePath(videoPath);
   if (!fs.existsSync(resolved)) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",
@@ -416,7 +419,7 @@ export function buildMixVideoArgs(options: {
 export async function mixAudioWithVideo(request: MixVideoAudioRequest): Promise<MixVideoAudioResult> {
   const ffmpegBin = assertFfmpegAvailable(request.ffmpegPath);
   const resolvedOutput = validateVideoOutputPath(request.outputPath, request.allowedOutputDir);
-  const resolvedBgm = path.resolve(request.bgmPath);
+  const resolvedBgm = validateInputFilePath(request.bgmPath);
   if (!fs.existsSync(resolvedBgm)) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",
@@ -428,7 +431,7 @@ export async function mixAudioWithVideo(request: MixVideoAudioRequest): Promise<
 
   let resolvedVoiceover: string | undefined;
   if (request.voiceoverPath) {
-    resolvedVoiceover = path.resolve(request.voiceoverPath);
+    resolvedVoiceover = validateInputFilePath(request.voiceoverPath);
     if (!fs.existsSync(resolvedVoiceover)) {
       throw new FlowMusicError({
         code: "INVALID_CONFIG",

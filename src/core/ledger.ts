@@ -416,6 +416,18 @@ export function buildGenerateDryRunReport(options: {
   const totalEstimatedCredits = options.estimatedCredits * variants;
   options.budget.assertCanSpend(totalEstimatedCredits, options.operationLabel);
 
+  const resolvedApiModel =
+    options.request.provider === "gemini-api"
+      ? resolveDefaultGeminiApiModel(options.request)
+      : options.request.apiModel;
+  const estimatedUsdCost =
+    options.request.provider === "gemini-api" && resolvedApiModel
+      ? Math.round(getEstimatedGeminiApiUsdCost(resolvedApiModel) * variants * 100) / 100
+      : undefined;
+  if (estimatedUsdCost !== undefined) {
+    options.budget.assertCanSpendUsd(estimatedUsdCost, options.operationLabel);
+  }
+
   const prepared = applyBgmPreset(
     options.request.prompt,
     options.request.bgmPreset,
@@ -426,15 +438,6 @@ export function buildGenerateDryRunReport(options: {
   if (!options.request.format && options.request.outputPath?.toLowerCase().endsWith(".wav")) {
     format = "wav";
   }
-
-  const resolvedApiModel =
-    options.request.provider === "gemini-api"
-      ? resolveDefaultGeminiApiModel(options.request)
-      : options.request.apiModel;
-  const estimatedUsdCost =
-    options.request.provider === "gemini-api" && resolvedApiModel
-      ? Math.round(getEstimatedGeminiApiUsdCost(resolvedApiModel) * variants * 100) / 100
-      : undefined;
 
   return {
     dryRun: true,
@@ -453,7 +456,7 @@ export function buildGenerateDryRunReport(options: {
     ...(resolvedApiModel ? { apiModel: resolvedApiModel } : {}),
     ...(options.request.previousInteractionId ? { previousInteractionId: options.request.previousInteractionId } : {}),
     ...(options.request.savePlan ? { savePlan: true } : {}),
-    ...(estimatedUsdCost !== undefined ? { estimatedUsdCost } : {}),
+    ...(estimatedUsdCost !== undefined ? { estimatedUsdCost, maxUsd: options.budget.maxUsd } : {}),
     ...(options.request.seamlessLoop ? { seamlessLoop: true } : {}),
     ...(options.request.loopCrossfade ? { loopCrossfade: true } : {}),
     ...(options.request.targetLufs !== undefined ? { targetLufs: options.request.targetLufs } : {}),
@@ -494,6 +497,12 @@ export async function runTrackedGenerationBatch(options: {
 
   const totalEstimatedCredits = options.estimatedCredits * variants;
   options.budget.assertCanSpend(totalEstimatedCredits, options.operationLabel);
+  if (options.request.provider === "gemini-api") {
+    const resolvedApiModel = resolveDefaultGeminiApiModel(options.request);
+    const totalEstimatedUsd =
+      Math.round(getEstimatedGeminiApiUsdCost(resolvedApiModel) * variants * 100) / 100;
+    options.budget.assertCanSpendUsd(totalEstimatedUsd, options.operationLabel);
+  }
 
   const completedTracks: GeneratedTrack[] = [];
   let totalCreditsUsed = 0;
@@ -752,6 +761,13 @@ export async function runTrackedGeneration(options: {
   execute: () => Promise<GenerateMusicResult>;
 }): Promise<GenerateMusicResult> {
   options.budget.assertCanSpend(options.estimatedCredits, options.operationLabel);
+  if (options.request.provider === "gemini-api") {
+    const resolvedApiModel = resolveDefaultGeminiApiModel(options.request);
+    options.budget.assertCanSpendUsd(
+      getEstimatedGeminiApiUsdCost(resolvedApiModel),
+      options.operationLabel
+    );
+  }
 
   // 在扣费与写账本前预检输出文件路径或目录，防止因非法扩展名或目录越界导致白扣积分
   validateAudioOutputTarget(options.request, options.allowedOutputDir);

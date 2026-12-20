@@ -7,6 +7,7 @@ import { resolveRuntimeConfig } from "../config/env.js";
 import { BudgetGuard } from "../core/budget.js";
 import { FlowMusicError } from "../core/errors.js";
 import { loadGflowManifestForScore } from "../core/gflow-manifest.js";
+import { validateInputFilePath } from "../core/media.js";
 import { SerialTaskQueue } from "../core/queue.js";
 import {
   buildCueSegmentsFromClips,
@@ -27,7 +28,7 @@ function loadCueSegmentsFromPlanFile(planPath: string): {
   format?: AudioFormat;
   reuseLocal?: boolean;
 } {
-  const resolved = path.resolve(planPath);
+  const resolved = validateInputFilePath(planPath);
   if (!fs.existsSync(resolved)) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",
@@ -100,6 +101,7 @@ export async function runScoreCommand(options: {
   replaceAudio?: boolean;
   duck?: boolean;
   dryRun?: boolean;
+  allowPaidApi?: boolean;
   noSpend?: boolean;
   headed?: boolean;
   userDataDir?: string;
@@ -115,11 +117,13 @@ export async function runScoreCommand(options: {
 
   const config = resolveRuntimeConfig({
     noSpend: options.noSpend,
+    allowPaidApi: options.allowPaidApi,
     userDataDir: options.userDataDir
   });
   const budget = new BudgetGuard({
     noSpend: config.noSpend,
-    maxCredits: config.maxCredits
+    maxCredits: config.maxCredits,
+    maxUsd: config.maxUsd
   });
 
   let clipPaths: string[] | undefined;
@@ -129,7 +133,8 @@ export async function runScoreCommand(options: {
       manifestPath: options.gflowManifest,
       bgmPreset: options.bgmPreset,
       instrumental: options.instrumental,
-      promptOverride: options.prompt
+      promptOverride: options.prompt,
+      excludeOutputPath: options.videoOut
     });
     clipPaths = loaded.clipPaths;
     planFile = { segments: loaded.segments };
@@ -162,6 +167,7 @@ export async function runScoreCommand(options: {
     format: options.format ?? planFile.format,
     reuseLocal: options.reuseLocal ?? planFile.reuseLocal ?? true,
     singleArc: options.singleArc,
+    allowPaidApi: config.allowPaidApi,
     clipPaths,
     videoPath: options.video,
     mixedVideoOutputPath: options.videoOut,
