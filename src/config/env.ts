@@ -27,12 +27,15 @@ export interface RuntimeConfig {
   chromePath: string | null;
   cdpUrl: string | null;
   maxCredits: number;
+  maxUsd: number;
+  allowPaidApi: boolean;
   noSpend: boolean;
   probeLogDir: string;
   jobsLedgerPath: string;
   libraryPath: string;
   browserIdleTtlMs: number;
   allowedOutputDir: string | null;
+  allowedInputDirs: string[] | null;
   geminiApiKey: string | null;
   geminiApiBaseUrl: string;
 }
@@ -58,6 +61,9 @@ export function getDefaultEstimatedCredits(provider: ProviderId): number {
 
 /** 默认单次预算上限（可覆盖 2 首 Flow Music 生成，超出需显式调高） */
 export const DEFAULT_MAX_CREDITS = 10;
+
+/** 默认官方付费 Gemini API 单次调用美元预估上限（USD） */
+export const DEFAULT_MAX_USD = 1.0;
 
 /** MCP 浏览器会话默认空闲回收时间（3 分钟） */
 export const DEFAULT_BROWSER_IDLE_TTL_MS = 180_000;
@@ -169,6 +175,31 @@ export function resolveMaxCredits(env: NodeJS.ProcessEnv = process.env): number 
   return parsed;
 }
 
+export function resolveMaxUsd(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.FLOW_MUSIC_MAX_USD?.trim();
+  if (!raw) {
+    return DEFAULT_MAX_USD;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new FlowMusicError({
+      code: "INVALID_CONFIG",
+      message: `Invalid FLOW_MUSIC_MAX_USD value: "${raw}"`,
+      charged: "no",
+      next_action: "Set FLOW_MUSIC_MAX_USD to a non-negative USD number (e.g. 1.0 or 0.5)."
+    });
+  }
+  return Math.round(parsed * 1000) / 1000;
+}
+
+export function resolveAllowPaidApi(cliAllowPaidApi = false, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (cliAllowPaidApi) {
+    return true;
+  }
+  const raw = env.FLOW_MUSIC_ALLOW_PAID_API?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
 export function resolveNoSpend(cliNoSpend = false, env: NodeJS.ProcessEnv = process.env): boolean {
   if (cliNoSpend) {
     return true;
@@ -206,6 +237,22 @@ export function resolveAllowedOutputDir(env: NodeJS.ProcessEnv = process.env): s
     return null;
   }
   return path.resolve(custom);
+}
+
+/**
+ * 解析可选的输入文件目录白名单（支持逗号或分号分隔多个允许读取的根目录，防范被注入的 MCP 代理外传本机敏感文件）。
+ */
+export function resolveAllowedInputDirs(env: NodeJS.ProcessEnv = process.env): string[] | null {
+  const raw = env.FLOW_MUSIC_ALLOWED_INPUT_DIR?.trim();
+  if (!raw) {
+    return null;
+  }
+  const dirs = raw
+    .split(/[,;]/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .map((item) => path.resolve(item));
+  return dirs.length > 0 ? dirs : null;
 }
 
 /**
@@ -331,12 +378,14 @@ export function parseCliTargetLufs(raw: string, flagName: string): number {
 export function resolveRuntimeConfig(
   options: {
     noSpend?: boolean;
+    allowPaidApi?: boolean;
     userDataDir?: string;
     probeLogDir?: string;
     jobsLedgerPath?: string;
     libraryPath?: string;
     browserIdleTtlMs?: number;
     allowedOutputDir?: string | null;
+    allowedInputDirs?: string[] | null;
     geminiApiKey?: string | null;
     geminiApiBaseUrl?: string;
   } = {},
@@ -362,6 +411,14 @@ export function resolveRuntimeConfig(
     allowedOutputDir = options.allowedOutputDir ? path.resolve(options.allowedOutputDir) : null;
   }
 
+  let allowedInputDirs = resolveAllowedInputDirs(env);
+  if (options.allowedInputDirs !== undefined) {
+    allowedInputDirs =
+      options.allowedInputDirs && options.allowedInputDirs.length > 0
+        ? options.allowedInputDirs.map((d) => path.resolve(d))
+        : null;
+  }
+
   let userDataDir = resolveUserDataDir(env);
   if (options.userDataDir) {
     userDataDir = path.resolve(options.userDataDir);
@@ -373,12 +430,15 @@ export function resolveRuntimeConfig(
     chromePath: env.FLOW_MUSIC_CHROME_PATH?.trim() || env.CHROME_PATH?.trim() || null,
     cdpUrl: env.FLOW_MUSIC_CDP_URL?.trim() || null,
     maxCredits: resolveMaxCredits(env),
+    maxUsd: resolveMaxUsd(env),
+    allowPaidApi: resolveAllowPaidApi(Boolean(options.allowPaidApi), env),
     noSpend: resolveNoSpend(Boolean(options.noSpend), env),
     probeLogDir: path.resolve(options.probeLogDir ?? ".probe-logs"),
     jobsLedgerPath,
     libraryPath,
     browserIdleTtlMs,
     allowedOutputDir,
+    allowedInputDirs,
     geminiApiKey:
       options.geminiApiKey !== undefined ? options.geminiApiKey : resolveGeminiApiKey(env),
     geminiApiBaseUrl: (options.geminiApiBaseUrl ?? resolveGeminiApiBaseUrl(env)).replace(/\/+$/, "")

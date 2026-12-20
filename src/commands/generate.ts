@@ -41,17 +41,20 @@ export async function runGenerateCommand(options: {
   outDir?: string;
   format?: AudioFormat;
   estimatedCredits?: number;
+  allowPaidApi?: boolean;
   noSpend?: boolean;
   headed?: boolean;
   userDataDir?: string;
 }): Promise<void> {
   const config = resolveRuntimeConfig({
     noSpend: options.noSpend,
+    allowPaidApi: options.allowPaidApi,
     userDataDir: options.userDataDir
   });
   const budget = new BudgetGuard({
     noSpend: config.noSpend,
-    maxCredits: config.maxCredits
+    maxCredits: config.maxCredits,
+    maxUsd: config.maxUsd
   });
   const queue = new SerialTaskQueue();
   const registry = createDefaultRegistry(config);
@@ -68,7 +71,8 @@ export async function runGenerateCommand(options: {
     hasGeminiApiKey: Boolean(config.geminiApiKey),
     hasLocalBrowser: Boolean(localBrowser),
     hasImageReference: Boolean(options.matchImage),
-    hasAudioReference: Boolean(options.referenceAudio)
+    hasAudioReference: Boolean(options.referenceAudio),
+    allowPaidApi: config.allowPaidApi
   });
   const resolvedProvider = route.resolvedProvider;
   const adapter = registry.get(resolvedProvider);

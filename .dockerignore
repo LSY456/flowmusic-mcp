@@ -1,0 +1,11 @@
+.git
+.github
+.probe-logs
+node_modules
+dist
+tests
+*.tgz
+*.mp3
+*.wav
+*.mp4
+test.txt

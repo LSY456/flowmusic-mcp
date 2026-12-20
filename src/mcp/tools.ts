@@ -293,11 +293,14 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
           jobsLedgerPath: deps.config.jobsLedgerPath,
           libraryPath: deps.config.libraryPath,
           allowedOutputDir: deps.config.allowedOutputDir,
+          allowedInputDirs: deps.config.allowedInputDirs,
           hasGeminiApiKey: Boolean(deps.config.geminiApiKey),
           geminiApiBaseUrl: deps.config.geminiApiBaseUrl,
           browserPool: deps.sessionPool.getStatus(),
           noSpend: deps.config.noSpend,
-          maxCredits: deps.config.maxCredits
+          maxCredits: deps.config.maxCredits,
+          maxUsd: deps.config.maxUsd,
+          allowPaidApi: deps.config.allowPaidApi
         });
       }
     );
@@ -749,7 +752,8 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             hasGeminiApiKey: Boolean(deps.config.geminiApiKey),
             hasLocalBrowser: Boolean(localBrowser),
             hasImageReference: Boolean(args.matchImagePath),
-            hasAudioReference: Boolean(args.referenceAudioPath)
+            hasAudioReference: Boolean(args.referenceAudioPath),
+            allowPaidApi: Boolean(args.allowPaidApi || deps.config.allowPaidApi)
           });
           const resolvedProvider = route.resolvedProvider;
           const adapter = deps.registry.get(resolvedProvider);
@@ -850,7 +854,8 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             hasGeminiApiKey: Boolean(deps.config.geminiApiKey),
             hasLocalBrowser: Boolean(localBrowser),
             hasImageReference: Boolean(args.matchImagePath),
-            hasAudioReference: Boolean(args.referenceAudioPath)
+            hasAudioReference: Boolean(args.referenceAudioPath),
+            allowPaidApi: Boolean(args.allowPaidApi || deps.config.allowPaidApi)
           });
           const resolvedProvider = route.resolvedProvider;
           const adapter = deps.registry.get(resolvedProvider);
@@ -956,7 +961,8 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
                 manifestPath: args.gflowManifestPath,
                 bgmPreset: args.bgmPreset,
                 instrumental: args.instrumental,
-                promptOverride: args.prompts?.[0]
+                promptOverride: args.prompts?.[0],
+                excludeOutputPath: args.mixedVideoOutputPath
               });
               resolvedSegments = loaded.segments;
               resolvedClipPaths = loaded.clipPaths;
@@ -979,6 +985,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
 
           const scoreRequest = {
             ...args,
+            allowPaidApi: Boolean(args.allowPaidApi || deps.config.allowPaidApi),
             segments: resolvedSegments,
             clipPaths: resolvedClipPaths
           };

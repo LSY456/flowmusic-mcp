@@ -1,0 +1,79 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.LSY456/flowmusic-mcp",
+  "title": "FlowMusic MCP — Billing-Safe Video BGM Orchestrator",
+  "description": "Billing-safe CLI & MCP server for Google Flow Music, Gemini Music, and official headless Gemini API (Lyria 3.5 / Lyria 4), with local FFmpeg video mix, seamless loops, multi-scene cue sheets, beat detection, beat-cut PV editing, and reusable BGM library.",
+  "version": "2.0.0",
+  "repository": {
+    "url": "https://github.com/LSY456/flowmusic-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/LSY456/flowmusic-mcp#readme",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "flowmusic-mcp",
+      "version": "2.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Start the MCP server over stdio (add --no-spend to omit all credit-spending tools)"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "GEMINI_API_KEY",
+          "description": "Optional Paid Tier Google AI Studio API key for headless official Lyria 3.5 / Lyria 4 generation",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "FLOW_MUSIC_PROXY",
+          "description": "Optional HTTP/HTTPS/SOCKS5 proxy URL shared by browser and API requests",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FLOW_MUSIC_MAX_CREDITS",
+          "description": "Maximum allowed credits per generation call (default: 10)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FLOW_MUSIC_MAX_USD",
+          "description": "Maximum estimated USD spend per official gemini-api call (default: 1.0)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FLOW_MUSIC_ALLOW_PAID_API",
+          "description": "Set to true to allow --provider auto to route to paid gemini-api (default: false)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FLOW_MUSIC_ALLOWED_OUTPUT_DIR",
+          "description": "Optional directory sandbox restricting where audio/video files may be written",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FLOW_MUSIC_ALLOWED_INPUT_DIR",
+          "description": "Optional directory allowlist (comma/semicolon-separated) restricting which local input files may be read",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FLOW_MUSIC_MCP_TOKEN",
+          "description": "Bearer token required when binding HTTP MCP to a non-loopback host",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

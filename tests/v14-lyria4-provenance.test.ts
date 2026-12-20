@@ -8,7 +8,7 @@ import { BudgetGuard } from "../src/core/budget.js";
 import { FlowMusicError } from "../src/core/errors.js";
 import { buildGenerateDryRunReport, runTrackedGenerationBatch } from "../src/core/ledger.js";
 import { readLibraryTracks } from "../src/core/library.js";
-import { detectFfmpegPath } from "../src/core/media.js";
+import { detectFfmpegPath, readReferenceAudioAsBase64, validateInputFilePath } from "../src/core/media.js";
 import { resolveProviderRoute } from "../src/core/router.js";
 
 /**
@@ -132,13 +132,14 @@ describe("v1.4: Lyria 4 WAV response_format, Song Plan, audio reference & proven
     expect(fs.existsSync(`${outPath}.plan.md`)).toBe(true);
     expect(fs.readFileSync(`${outPath}.plan.md`, "utf8").trim()).toBe(planMarkdown);
 
-    expect(track.provenance).toEqual({
+    expect(track.provenance).toMatchObject({
       model: "lyria-4",
-      synthId: true,
-      c2pa: true,
-      commercialHint: "Paid Gemini API tier; SynthID watermarked."
+      verified: false,
+      termsUrl: "https://ai.google.dev/gemini-api/terms"
     });
-    expect(result.gflowAudio?.provenance?.c2pa).toBe(true);
+    expect(track.provenance?.watermarkNote).toContain("not cryptographically verified");
+    expect(result.gflowAudio?.provenance?.verified).toBe(false);
+    expect(result.gflowAudio?.provenance?.termsUrl).toBe("https://ai.google.dev/gemini-api/terms");
   });
 
   it("rejects incompatible or out-of-window --reference-audio combinations with charged='no' before calling API", async () => {
@@ -207,16 +208,33 @@ describe("v1.4: Lyria 4 WAV response_format, Song Plan, audio reference & proven
     expect(requestCount).toBe(0);
   });
 
-  it("routes --provider auto with --reference-audio to gemini-api, computes dry-run USD cost, and persists provenance in library.json", async () => {
+  it("enforces allowPaidApi opt-in, FLOW_MUSIC_MAX_USD cap, input sandbox, and persists conservative provenance in library.json", async () => {
     const tmpDir = makeTempDir();
     const refPath = path.join(tmpDir, "ref.mp3");
     fs.writeFileSync(refPath, Buffer.alloc(1024, 0x55));
+
+    // 默认未开启 allowPaidApi 时，拒绝静默切到付费 gemini-api
+    try {
+      resolveProviderRoute({
+        provider: "auto",
+        maxCredits: 5,
+        hasGeminiApiKey: true,
+        hasAudioReference: true
+      });
+      throw new Error("Expected resolveProviderRoute to reject without allowPaidApi");
+    } catch (err) {
+      expect(err).toBeInstanceOf(FlowMusicError);
+      expect((err as FlowMusicError).charged).toBe("no");
+      expect((err as FlowMusicError).message).toMatch(/explicit opt-in/i);
+      expect((err as FlowMusicError).next_action).toMatch(/--allow-paid-api/);
+    }
 
     const route = resolveProviderRoute({
       provider: "auto",
       maxCredits: 5,
       hasGeminiApiKey: true,
-      hasAudioReference: true
+      hasAudioReference: true,
+      allowPaidApi: true
     });
     expect(route.resolvedProvider).toBe("gemini-api");
 
@@ -225,11 +243,37 @@ describe("v1.4: Lyria 4 WAV response_format, Song Plan, audio reference & proven
         provider: "auto",
         maxCredits: 5,
         hasGeminiApiKey: false,
-        hasAudioReference: true
+        hasAudioReference: true,
+        allowPaidApi: true
       })
     ).toThrow(FlowMusicError);
 
-    const budget = new BudgetGuard({ noSpend: false, maxCredits: 10 });
+    // 美元预算上限守卫（maxUsd = 0.15）：2 个 lyria-4 变体预估 $0.20 应零扣费拦截
+    const tightUsdBudget = new BudgetGuard({ noSpend: false, maxCredits: 10, maxUsd: 0.15 });
+    expect(() =>
+      buildGenerateDryRunReport({
+        budget: tightUsdBudget,
+        estimatedCredits: 1,
+        operationLabel: "test_usd_cap_exceeded",
+        request: {
+          provider: "gemini-api",
+          prompt: "two variants over USD cap",
+          referenceAudioPath: refPath,
+          variants: 2,
+          outputDir: tmpDir
+        }
+      })
+    ).toThrow(/FLOW_MUSIC_MAX_USD/);
+
+    // 输入路径沙箱：允许读取白名单目录内文件，零扣费拒绝越界文件
+    const sandboxSubDir = path.join(tmpDir, "allowed-inputs");
+    fs.mkdirSync(sandboxSubDir, { recursive: true });
+    const insideRef = path.join(sandboxSubDir, "inside.mp3");
+    fs.writeFileSync(insideRef, Buffer.alloc(256, 0x33));
+    expect(validateInputFilePath(insideRef, [sandboxSubDir])).toBe(insideRef);
+    expect(() => readReferenceAudioAsBase64(refPath, [sandboxSubDir])).toThrow(/FLOW_MUSIC_ALLOWED_INPUT_DIR/);
+
+    const budget = new BudgetGuard({ noSpend: false, maxCredits: 10, maxUsd: 1.0 });
     const dryRun = buildGenerateDryRunReport({
       budget,
       estimatedCredits: 1,
@@ -245,6 +289,7 @@ describe("v1.4: Lyria 4 WAV response_format, Song Plan, audio reference & proven
     });
     expect(dryRun.apiModel).toBe("lyria-4");
     expect(dryRun.estimatedUsdCost).toBe(0.2);
+    expect(dryRun.maxUsd).toBe(1.0);
     expect(dryRun.savePlan).toBe(true);
 
     const ledgerPath = path.join(tmpDir, "jobs.jsonl");
@@ -278,11 +323,12 @@ describe("v1.4: Lyria 4 WAV response_format, Song Plan, audio reference & proven
       })
     });
 
-    expect(batchRes.tracks[0]?.provenance?.synthId).toBe(true);
+    expect(batchRes.tracks[0]?.provenance?.verified).toBe(false);
     const indexed = readLibraryTracks(libraryPath);
     expect(indexed).toHaveLength(1);
-    expect(indexed[0]?.provenance?.synthId).toBe(true);
+    expect(indexed[0]?.provenance?.verified).toBe(false);
     expect(indexed[0]?.provenance?.model).toBe("lyria-flowmusic-web");
+    expect(indexed[0]?.provenance?.termsUrl).toBe("https://www.flowmusic.app/");
   });
 
   it("sends audio/mp3 (not audio/mpeg) in response_format for MP3 requests and surfaces Free Tier limit:0 diagnostics on HTTP 429", async () => {

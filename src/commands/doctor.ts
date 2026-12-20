@@ -14,7 +14,7 @@ export interface DoctorReport {
   proxy: { configured: boolean; url?: string; source?: string; hasAuth?: boolean; reachable?: boolean };
   profile: { userDataDir: string; exists: boolean };
   geminiApi: { configured: boolean; baseUrl: string };
-  budget: { maxCredits: number; noSpend: boolean };
+  budget: { maxCredits: number; maxUsd: number; allowPaidApi: boolean; noSpend: boolean };
   providers: ReturnType<ReturnType<typeof createDefaultRegistry>["listDescriptors"]>;
   /** 仅在 --deep 且前置环境检查通过时填充 */
   deep?: ProviderHealthReport[];
@@ -108,6 +108,8 @@ export async function runDoctor(
     },
     budget: {
       maxCredits: config.maxCredits,
+      maxUsd: config.maxUsd,
+      allowPaidApi: config.allowPaidApi,
       noSpend: config.noSpend
     },
     providers: registry.listDescriptors()
@@ -160,7 +162,7 @@ export async function runDoctor(
     `  Proxy   : ${proxyLine}`,
     `  Profile : ${report.profile.userDataDir} (${profileStateText})`,
     `  GeminiAPI: ${report.geminiApi.configured ? `configured (${report.geminiApi.baseUrl})` : "not configured (optional GEMINI_API_KEY)"}`,
-    `  Budget  : maxCredits=${report.budget.maxCredits}, noSpend=${report.budget.noSpend}`,
+    `  Budget  : maxCredits=${report.budget.maxCredits}, maxUsd=$${report.budget.maxUsd.toFixed(2)}, allowPaidApi=${report.budget.allowPaidApi}, noSpend=${report.budget.noSpend}`,
     "  Providers:"
   ];
   for (const provider of report.providers) {

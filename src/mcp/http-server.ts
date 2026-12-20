@@ -79,7 +79,8 @@ export async function startHttpMcpServer(
     config,
     budget: new BudgetGuard({
       noSpend: config.noSpend,
-      maxCredits: config.maxCredits
+      maxCredits: config.maxCredits,
+      maxUsd: config.maxUsd
     }),
     queue: new SerialTaskQueue(),
     registry: createDefaultRegistry(config),

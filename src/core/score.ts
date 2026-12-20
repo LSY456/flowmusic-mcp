@@ -10,8 +10,11 @@ import {
   assertFfmpegAvailable,
   buildGflowAudioHandoff,
   fitAudioDurationWithFfmpeg,
+  getEstimatedGeminiApiUsdCost,
   probeAudioDurationSeconds,
+  resolveDefaultGeminiApiModel,
   validateAudioOutputPath,
+  validateInputFilePath,
   validateTargetLufs
 } from "./media.js";
 import { resolveProviderRoute } from "./router.js";
@@ -68,6 +71,8 @@ export interface CueSheetRequest {
   reuseLocal?: boolean;
   /** 可选：将多幕分镜折叠为单首统一调性与 BPM 的长弧线配乐（仅消耗 1 次生成预算） */
   singleArc?: boolean;
+  /** 可选：显式允许 --provider auto 路由至付费官方 gemini-api */
+  allowPaidApi?: boolean;
   /** 可选：多段视频片段路径（配合 mixedVideoOutputPath 自动拼接为完整 PV 并混入整轨 BGM） */
   clipPaths?: string[];
   videoPath?: string;
@@ -152,6 +157,7 @@ export interface CueSheetPlanReport {
   format: AudioFormat;
   crossfadeSeconds: number;
   singleArc?: boolean;
+  promptTruncated?: boolean;
   targetLufs?: number;
   ffmpegPath: string;
   totalSegments: number;
@@ -159,6 +165,8 @@ export interface CueSheetPlanReport {
   generatedSegments: number;
   totalEstimatedCredits: number;
   maxCredits: number;
+  totalEstimatedUsd?: number;
+  maxUsd?: number;
   segments: PlannedCueSegment[];
 }
 
@@ -186,13 +194,18 @@ export interface CueSheetScoreResult {
 /** 单曲长弧线模式允许的最大总时长（秒），超过此值应改用分段 acrossfade 拼接 */
 const MAX_SINGLE_ARC_SECONDS = 300;
 
+/** 单曲长弧线模式合成提示词的最大字符上限，防止多幕长描述超出上游模型限制 */
+export const MAX_SINGLE_ARC_PROMPT_CHARS = 1800;
+
 /**
  * 将多幕分镜折叠为一条带时间轴起承转合提示词的单曲 Cue，
  * 确保全片调性、BPM 与主题动机 100% 一致，同时只消耗 1 次生成预算。
  */
-export function collapseSegmentsToSingleArc(segments: CueSegmentInput[]): CueSegmentInput {
+export function collapseSegmentsToSingleArc(
+  segments: CueSegmentInput[]
+): CueSegmentInput & { promptTruncated?: boolean } {
   let cursor = 0;
-  const arcLines: string[] = [];
+  const rawActs: Array<{ prefix: string; text: string }> = [];
   let firstPreset: BgmPresetId | undefined;
   let allInstrumental = true;
   let firstProvider: ProviderSelection | undefined;
@@ -221,9 +234,12 @@ export function collapseSegmentsToSingleArc(segments: CueSegmentInput[]): CueSeg
     const startSec = Math.round(cursor * 10) / 10;
     cursor += dur;
     const endSec = Math.round(cursor * 10) / 10;
-    const label = seg.title?.trim() || `Act ${i + 1}`;
+    const label = (seg.title?.trim() || `Act ${i + 1}`).slice(0, 40);
     const cuePrompt = seg.prompt?.trim() || `scene ${i + 1} underscore`;
-    arcLines.push(`[${startSec}s-${endSec}s ${label}] ${cuePrompt}`);
+    rawActs.push({
+      prefix: `[${startSec}s-${endSec}s ${label}] `,
+      text: cuePrompt
+    });
 
     if (!firstPreset && seg.bgmPreset) {
       firstPreset = seg.bgmPreset;
@@ -252,16 +268,42 @@ export function collapseSegmentsToSingleArc(segments: CueSegmentInput[]): CueSeg
     });
   }
 
+  const header = `Continuous unified soundtrack with consistent key, tempo, and musical motif across ${segments.length} acts (total ${totalDuration}s): `;
+  const separator = " -> ";
+  let promptTruncated = false;
+
+  let prompt = `${header}${rawActs.map((a) => `${a.prefix}${a.text}`).join(separator)}`;
+  if (prompt.length > MAX_SINGLE_ARC_PROMPT_CHARS) {
+    promptTruncated = true;
+    const fixedOverhead =
+      header.length +
+      separator.length * Math.max(0, rawActs.length - 1) +
+      rawActs.reduce((sum, a) => sum + a.prefix.length, 0);
+    const perActBudget = Math.max(
+      24,
+      Math.floor((MAX_SINGLE_ARC_PROMPT_CHARS - fixedOverhead) / Math.max(1, rawActs.length))
+    );
+    const trimmedLines = rawActs.map((a) => {
+      const clipped =
+        a.text.length > perActBudget
+          ? `${a.text.slice(0, Math.max(1, perActBudget - 3)).trimEnd()}...`
+          : a.text;
+      return `${a.prefix}${clipped}`;
+    });
+    prompt = `${header}${trimmedLines.join(separator)}`.slice(0, MAX_SINGLE_ARC_PROMPT_CHARS);
+  }
+
   return {
     id: "single-arc",
     title: `Unified ${segments.length}-Act Score`,
-    prompt: `Continuous unified soundtrack with consistent key, tempo, and musical motif across ${segments.length} acts (total ${totalDuration}s): ${arcLines.join(" -> ")}`,
+    prompt,
     durationSeconds: totalDuration,
     ...(firstPreset ? { bgmPreset: firstPreset } : {}),
     instrumental: allInstrumental,
     ...(firstProvider ? { provider: firstProvider } : {}),
     ...(firstTier ? { tier: firstTier } : {}),
-    reuseLocal: allowReuseLocal
+    reuseLocal: allowReuseLocal,
+    ...(promptTruncated ? { promptTruncated: true } : {})
   };
 }
 
@@ -325,10 +367,11 @@ export function planCueSheet(options: {
   }
 
   if (request.videoPath) {
-    if (!fs.existsSync(path.resolve(request.videoPath))) {
+    const safeVideo = validateInputFilePath(request.videoPath);
+    if (!fs.existsSync(safeVideo)) {
       throw new FlowMusicError({
         code: "INVALID_CONFIG",
-        message: `Input video file does not exist: ${path.resolve(request.videoPath)}`,
+        message: `Input video file does not exist: ${safeVideo}`,
         charged: "no",
         next_action: "Verify --video / videoPath and retry."
       });
@@ -344,10 +387,11 @@ export function planCueSheet(options: {
     validateVideoOutputPath(request.mixedVideoOutputPath, options.allowedOutputDir);
   } else if (request.clipPaths && request.clipPaths.length > 0 && request.mixedVideoOutputPath) {
     for (const clip of request.clipPaths) {
-      if (!fs.existsSync(path.resolve(clip))) {
+      const safeClip = validateInputFilePath(clip);
+      if (!fs.existsSync(safeClip)) {
         throw new FlowMusicError({
           code: "INVALID_CONFIG",
-          message: `Input video clip does not exist: ${path.resolve(clip)}`,
+          message: `Input video clip does not exist: ${safeClip}`,
           charged: "no",
           next_action: "Verify all paths in --clips / clipPaths and retry."
         });
@@ -356,10 +400,13 @@ export function planCueSheet(options: {
     validateVideoOutputPath(request.mixedVideoOutputPath, options.allowedOutputDir);
   }
 
-  const effectiveSegments =
-    request.singleArc && request.segments.length > 1
-      ? [collapseSegmentsToSingleArc(request.segments)]
-      : request.segments;
+  let promptTruncated = false;
+  let effectiveSegments = request.segments;
+  if (request.singleArc && request.segments.length > 1) {
+    const collapsed = collapseSegmentsToSingleArc(request.segments);
+    promptTruncated = Boolean(collapsed.promptTruncated);
+    effectiveSegments = [collapsed];
+  }
 
   const resolvedFfmpegPath = assertFfmpegAvailable(options.ffmpegPath);
   const defaultProvider: ProviderSelection = request.provider ?? "auto";
@@ -369,6 +416,7 @@ export function planCueSheet(options: {
   const plannedSegments: PlannedCueSegment[] = [];
   let minDuration = Number.POSITIVE_INFINITY;
   let totalEstimatedCredits = 0;
+  let totalEstimatedUsd = 0;
   let reusedSegments = 0;
   let generatedSegments = 0;
 
@@ -392,7 +440,7 @@ export function planCueSheet(options: {
     }
 
     if (seg.audioPath) {
-      const resolvedLocal = path.resolve(seg.audioPath);
+      const resolvedLocal = validateInputFilePath(seg.audioPath);
       if (!fs.existsSync(resolvedLocal)) {
         throw new FlowMusicError({
           code: "INVALID_CONFIG",
@@ -463,10 +511,15 @@ export function planCueSheet(options: {
       format,
       variants: 1,
       maxCredits: Math.max(0, options.budget.maxCredits - totalEstimatedCredits),
-      noSpend: options.budget.noSpend
+      noSpend: options.budget.noSpend,
+      allowPaidApi: request.allowPaidApi
     });
 
     totalEstimatedCredits += route.estimatedCreditsPerTrack;
+    if (route.resolvedProvider === "gemini-api") {
+      const apiModel = resolveDefaultGeminiApiModel({ durationSeconds: seg.durationSeconds });
+      totalEstimatedUsd += getEstimatedGeminiApiUsdCost(apiModel);
+    }
     generatedSegments += 1;
     plannedSegments.push({
       index: segIndex,
@@ -483,9 +536,13 @@ export function planCueSheet(options: {
     });
   }
 
-  // 发起任何生成前统一用总预算过 BudgetGuard，超限时零扣费直接拒绝
+  // 发起任何生成前统一用总预算（含积分与官方 API 美元预估）过 BudgetGuard，超限时零扣费直接拒绝
+  const roundedTotalUsd = Math.round(totalEstimatedUsd * 100) / 100;
   if (generatedSegments > 0) {
     options.budget.assertCanSpend(totalEstimatedCredits, options.operationLabel);
+    if (roundedTotalUsd > 0) {
+      options.budget.assertCanSpendUsd(roundedTotalUsd, options.operationLabel);
+    }
   }
 
   // 防止 crossfade 超过最短分段的 40% 导致 ffmpeg acrossfade 失败
@@ -500,6 +557,7 @@ export function planCueSheet(options: {
     format,
     crossfadeSeconds: safeCrossfade,
     ...(request.singleArc ? { singleArc: true } : {}),
+    ...(promptTruncated ? { promptTruncated: true } : {}),
     ...(request.targetLufs !== undefined ? { targetLufs: request.targetLufs } : {}),
     ffmpegPath: resolvedFfmpegPath,
     totalSegments: plannedSegments.length,
@@ -507,6 +565,7 @@ export function planCueSheet(options: {
     generatedSegments,
     totalEstimatedCredits,
     maxCredits: options.budget.maxCredits,
+    ...(roundedTotalUsd > 0 ? { totalEstimatedUsd: roundedTotalUsd, maxUsd: options.budget.maxUsd } : {}),
     segments: plannedSegments
   };
 }

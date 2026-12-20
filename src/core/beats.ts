@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { FlowMusicError } from "./errors.js";
-import { assertFfmpegAvailable } from "./media.js";
+import { assertFfmpegAvailable, validateInputFilePath } from "./media.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -210,7 +210,7 @@ export function detectBeatsFromPcm16(
 export async function detectAudioBeats(
   options: BeatDetectionOptions
 ): Promise<BeatDetectionResult> {
-  const resolvedAudio = path.resolve(options.audioPath);
+  const resolvedAudio = validateInputFilePath(options.audioPath);
   if (!fs.existsSync(resolvedAudio)) {
     throw new FlowMusicError({
       code: "INVALID_CONFIG",

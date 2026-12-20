@@ -220,6 +220,7 @@ program
     "Estimated credit cost per track for BudgetGuard (default: 5 for flowmusic, 0 for gemini-music)",
     (v) => parseCliNonNegativeNumber(v, "--estimated-credits")
   )
+  .option("--allow-paid-api", "Explicitly allow --provider auto to route to paid official gemini-api", false)
   .option("--no-spend", "Block credit-spending execution")
   .option("--headed", "Show browser window during generation", false)
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
@@ -248,6 +249,7 @@ program
       outDir?: string;
       format?: AudioFormat;
       estimatedCredits?: number;
+      allowPaidApi: boolean;
       spend: boolean;
       headed: boolean;
       userDataDir?: string;
@@ -276,6 +278,7 @@ program
         outDir: opts.outDir,
         format: opts.format,
         estimatedCredits: opts.estimatedCredits,
+        allowPaidApi: opts.allowPaidApi,
         noSpend: opts.spend === false,
         headed: opts.headed,
         userDataDir: opts.userDataDir
@@ -630,6 +633,7 @@ program
   .option("--replace-audio", "Mute original video audio when mixing with --video", false)
   .option("--no-duck", "Disable automatic sidechain ducking when mixing with --video")
   .option("--dry-run", "Preview routing, local reuse hits, and total budget without launching browser or spending", false)
+  .option("--allow-paid-api", "Explicitly allow --provider auto to route to paid official gemini-api", false)
   .option("--no-spend", "Block credit-spending execution")
   .option("--headed", "Show browser window during generation", false)
   .option("--user-data-dir <dir>", "Override persistent Chrome user-data-dir")
@@ -654,6 +658,7 @@ program
       replaceAudio: boolean;
       duck: boolean;
       dryRun: boolean;
+      allowPaidApi: boolean;
       spend: boolean;
       headed: boolean;
       userDataDir?: string;
@@ -678,6 +683,7 @@ program
         replaceAudio: opts.replaceAudio,
         duck: opts.duck,
         dryRun: opts.dryRun,
+        allowPaidApi: opts.allowPaidApi,
         noSpend: opts.spend === false,
         headed: opts.headed,
         userDataDir: opts.userDataDir

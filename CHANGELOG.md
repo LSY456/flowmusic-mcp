@@ -5,7 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-20
+
+Major ecosystem release consolidating `v1.4`–`v2.0`: full official `Lyria 4` protocol alignment, native `gflow-cli` `movie.toml` manifest integration, single-arc unified scoring, zero-credit beat-synced auto-cut PV editing, headless Docker containerization, and official MCP Registry metadata.
+
 ### Added
+- **Headless Docker Container & Official MCP Registry Metadata (`v2.0`)**:
+  - Added multi-stage `Dockerfile` (`node:22-alpine` + `ffmpeg`, non-root `USER node`, `/healthz` `HEALTHCHECK`, dual input/output `/workspace` sandbox, `FLOW_MUSIC_MCP_TOKEN`) and `.dockerignore` for cloud agents and CI pipelines.
+  - Added `server.json` conforming to the official MCP Registry schema (`io.github.LSY456/flowmusic-mcp`) paired with `package.json` `mcpName` ownership field.
+  - Hardened security and billing boundaries: added `FLOW_MUSIC_ALLOWED_INPUT_DIR` input-file sandbox (with symlink resolution), `FLOW_MUSIC_MAX_USD` USD budget guard for official `gemini-api`, explicit `--allow-paid-api` / `FLOW_MUSIC_ALLOW_PAID_API` opt-in for `--provider auto` paid routing, conservative `verified: false` provenance notes with official terms URLs, exact word-boundary scene matching in `gflow-manifest`, `MAX_BEAT_CUT_SEGMENTS` (50) cap in `beat-cut`, and `MAX_SINGLE_ARC_PROMPT_CHARS` (1800) truncation protection in `single-arc`.
 - **Beat-Synced Auto-Cut PV Editor (`v1.6`)**:
   - Added zero-credit `flowmusic beat-cut --clips a.mp4,b.mp4 --bgm track.mp3 --out pv.mp4` CLI command and `flowmusic_beat_cut` MCP tool (available under `--no-spend`; 15 MCP tools total, 12 under `--no-spend`): detects BGM beats/downbeats via local `ffmpeg`, slices and round-robin schedules video clips with non-repeating source offsets, and renders a unified beat-synced PV in a single `ffmpeg` pass.
 - **Native `gflow-cli` `movie.toml` Manifest Integration & Single-Arc Unified Scoring (`v1.5`)**:

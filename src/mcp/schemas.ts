@@ -119,6 +119,12 @@ export const GenerateMusicInputShape = {
     .boolean()
     .optional()
     .describe("Validate options, output sandbox, budget, and ffmpeg without launching browser or spending credits"),
+  allowPaidApi: z
+    .boolean()
+    .optional()
+    .describe(
+      "Explicitly allow provider='auto' to route to paid official gemini-api (default false; prevents silent USD spend)"
+    ),
   instrumental: z.boolean().optional().describe("Whether to request instrumental-only output"),
   outputDir: z
     .string()
@@ -355,7 +361,11 @@ export const ScoreVideoInputShape = {
   dryRun: z
     .boolean()
     .optional()
-    .describe("Preview routing, local reuse hits, and total budget without launching browser or spending")
+    .describe("Preview routing, local reuse hits, and total budget without launching browser or spending"),
+  allowPaidApi: z
+    .boolean()
+    .optional()
+    .describe("Explicitly allow provider='auto' to route to paid official gemini-api (default false)")
 };
 
 export const GenerateMusicInputSchema = z.object(GenerateMusicInputShape).transform((val) => {
