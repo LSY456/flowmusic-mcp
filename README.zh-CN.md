@@ -9,7 +9,7 @@
 
 > **非官方声明（Unofficial Notice）**：`flowmusic-mcp` 是独立开源社区项目，与 Google、Google DeepMind、Flow Music 或 Gemini 无任何官方关联、背书或合作关系。请严格遵守目标服务的使用条款，并妥善保管个人登录态。
 
-开源 TypeScript **CLI 与 MCP Server**，通过本机已安装的 Chrome / Edge（`playwright-core` CDP 协议）接入 **Google Flow Music** (`https://www.flowmusic.app`) 与 **Gemini Music** (`https://gemini.google.com/music`) 的 Lyria 3.5 网页音乐生成与本地 MP3/WAV 下载能力，面向与 `gflow-cli` 及 AI Agent 协同的视频配乐场景设计。
+开源 TypeScript **CLI 与 MCP Server**，定位为 **计费安全的视频感知型 AI 配乐编排器**：既可通过本机已安装的 Chrome / Edge（`playwright-core` CDP 协议）驱动 **Google Flow Music** (`https://www.flowmusic.app`，5 积分，MP3/WAV) 与 **Gemini Music** (`https://gemini.google.com/music`，0 积分，MP3)，也可免浏览器直连官方无头 **Gemini Interactions API**（`/v1beta/interactions`，`Lyria 3.5` / `Lyria 4` 原生 WAV + Song Plan），并深度打通 `gflow-cli` `movie.toml` 多镜头配乐与 `beat-cut` 节拍自动卡点混剪。
 
 ---
 
@@ -53,15 +53,19 @@
 
 ```mermaid
 flowchart LR
-  A["CLI / MCP Client"] --> B["BudgetGuard + dry-run + 路径沙箱"]
+  A["CLI / Stdio & HTTP MCP"] --> B["BudgetGuard (积分 + 美元双控) + dry-run + 读写双沙箱"]
+  B --> L["library.json (零积分本地复用)"]
   B --> C["SerialTaskQueue (单 Worker / 禁自动重试)"]
-  C --> D["jobs.jsonl 本地账本"]
+  C --> D["jobs.jsonl 账本 + AsyncJobStore"]
   C --> E["BrowserSessionPool (本机 Chrome/Edge + 统一代理)"]
+  C --> F3["GeminiApiAdapter (官方无头 REST / Lyria 3.5 & Lyria 4 WAV + Song Plan)"]
   E --> F1["Flow Music (5 积分 / MP3 & WAV)"]
   E --> F2["Gemini Music (0 积分 / MP3)"]
-  F1 --> G["异步 ffmpeg 裁剪淡出与响度规范 + ffprobe"]
+  L --> G["FFmpeg 音画引擎 (fit-duration / seamless-loop / loudnorm / score / beats / beat-cut / mix)"]
+  F1 --> G
   F2 --> G
-  G --> H["gflowAudio -> gflow_video_assemble"]
+  F3 --> G
+  G --> H["gflowAudio / 完整卡点成片 PV (movie.toml + beat-cut)"]
 ```
 
 ---
@@ -72,14 +76,14 @@ flowchart LR
 
 ```bash
 # 免克隆直接运行
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.0.0/flowmusic-mcp-2.0.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz doctor
 
 # 或全局安装
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.0.0/flowmusic-mcp-2.0.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz
 
-# 或使用官方无头 Docker 镜像（内置 Node 22 + FFmpeg，免浏览器运行 gemini-api 与本地剪辑/混音工具）
-docker build -t flowmusic-mcp .
-docker run --rm -p 3847:3847 -e FLOW_MUSIC_MCP_TOKEN=change-me -e GEMINI_API_KEY=$GEMINI_API_KEY -v "${PWD}/out:/workspace" flowmusic-mcp
+# 或一键拉取运行官方无头 GHCR Docker 镜像（内置 Node 22 + FFmpeg，免浏览器运行 gemini-api 与本地剪辑/混音工具）
+docker pull ghcr.io/lsy456/flowmusic-mcp:latest
+docker run --rm -p 3847:3847 -e FLOW_MUSIC_MCP_TOKEN=change-me -e GEMINI_API_KEY=$GEMINI_API_KEY -v "${PWD}/out:/workspace" ghcr.io/lsy456/flowmusic-mcp:latest
 ```
 
 ### 从源码本地构建
@@ -208,19 +212,20 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz",
         "mcp"
       ],
       "env": {
         "FLOW_MUSIC_PROXY": "http://127.0.0.1:7897",
-        "FLOW_MUSIC_MAX_CREDITS": "10"
+        "FLOW_MUSIC_MAX_CREDITS": "10",
+        "FLOW_MUSIC_MAX_USD": "1.0"
       }
     }
   }
 }
 ```
 
-只读 / 禁扣费安全模式（在 `args` 末尾追加 `"--no-spend"`，物理移除 `flowmusic_generate` 与 `flowmusic_submit`）：
+只读 / 禁扣费安全模式（在 `args` 末尾追加 `"--no-spend"`，物理移除 `flowmusic_generate`、`flowmusic_submit` 与 `flowmusic_score_video`，保留全部 12 个零花费工具）：
 
 ```json
 {
@@ -229,7 +234,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz",
         "mcp",
         "--no-spend"
       ],
@@ -245,10 +250,10 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
 
 | 工具名 | 消耗积分 | 核心 Annotations | 用途 |
 | :--- | :---: | :--- | :--- |
-| `flowmusic_doctor` | 否 | `readOnlyHint: true` | 检查 Node.js、浏览器、代理、会话池与预算配置 |
-| `flowmusic_list_providers` | 否 | `readOnlyHint: true` | 列出支持的音乐引擎与协议状态 |
+| `flowmusic_doctor` | 否 | `readOnlyHint: true` | 检查 Node.js、浏览器、代理、会话池、读写双沙箱与预算配置 |
+| `flowmusic_list_providers` | 否 | `readOnlyHint: true` | 列出支持的三大音乐引擎（`flowmusic`、`gemini-music`、`gemini-api`）与协议状态 |
 | `flowmusic_queue_status` | 否 | `readOnlyHint: true` | 查看单 Worker 串行队列状态与近期历史 |
-| `flowmusic_job_status` | 否 | `readOnlyHint: true` | 轮询异步任务进度与结果（重启后自动回查 `jobs.jsonl`） |
+| `flowmusic_job_status` | 否 | `readOnlyHint: true` | 轮询异步 `submit` / `score_video(async:true)` 任务进度与结果（重启后自动回查 `jobs.jsonl`） |
 | `flowmusic_credits` | 否 | `readOnlyHint: true` | 只读查询剩余积分 |
 | `flowmusic_list_tracks` | 否 | `readOnlyHint: true` | 列出历史已生成音轨 |
 | `flowmusic_recover` | 否 | `destructiveHint: false` | 对账未完成任务并可选零积分补下载 |
@@ -256,9 +261,10 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
 | `flowmusic_mix` | 否 | `destructiveHint: false` | 零积分本地视频 + BGM（+ 可选旁白）原声替换或侧链闪避混音 |
 | `flowmusic_library_search` | 否 | `readOnlyHint: true` | 零积分检索本地可复用 BGM 资产库（`~/.flowmusic-mcp/library.json`），支持中英文同义词与标签过滤 |
 | `flowmusic_beats` | 否 | `readOnlyHint: true` | 零积分本地音频节拍点与 BPM 检测（输出 `beats.json` 供画面卡点剪辑） |
-| `flowmusic_generate` | 是 | `destructiveHint: true` | 同步生成配乐（支持 `dryRun`、`variants`、`fitDuration`、`targetLufs` 与进度通知） |
-| `flowmusic_submit` | 是 | `destructiveHint: true` | 异步提交生成并立即返回 `jobId`，彻底规避客户端超时 |
-| `flowmusic_score_video` | 是 | `destructiveHint: true` | 多场景 Cue Sheet 编排（1..12 段）：本地复用 + `auto` 路由 + 总预算前置拦截 + `acrossfade` 无缝拼接 |
+| `flowmusic_beat_cut` | 否 | `destructiveHint: false` | 零积分按音乐节拍 / 重拍自动裁剪拼接多段视频并混入母带 BGM |
+| `flowmusic_generate` | 是 | `destructiveHint: true` | 同步生成配乐（支持 `dryRun`、`variants`、`fitDuration`、`targetLufs`、`Lyria 4` 参数与进度通知） |
+| `flowmusic_submit` | 是 | `destructiveHint: true` | 异步提交单曲/多变体生成并立即返回 `jobId`，彻底规避客户端超时 |
+| `flowmusic_score_video` | 是 | `destructiveHint: true` | 多场景 Cue Sheet 编排（`segments` / `clipPaths` / `gflowManifestPath` + `singleArc`、进度流与 `async: true`） |
 
 ---
 
@@ -282,12 +288,15 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
 | `FLOW_MUSIC_CDP_URL` | 可选：附着到已启动的 Chrome CDP 地址 | 无 |
 | `FLOW_MUSIC_FFMPEG_PATH` | 手动指定本机 `ffmpeg` 路径（供 `--fit-duration` / `--target-lufs` 使用） | 系统 `PATH` 中的 `ffmpeg` |
 | `FLOW_MUSIC_FFPROBE_PATH` | 手动指定本机 `ffprobe` 路径（用于精准回填真实音频时长） | 同目录或系统 `PATH` 中的 `ffprobe` |
-| `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` | 可选：限制本地音频落盘目录的沙箱根路径 | 不限制 |
+| `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` | 可选：限制本地音视频落盘目录的沙箱根路径 | 不限制 |
+| `FLOW_MUSIC_ALLOWED_INPUT_DIR` | 可选：限制允许读取的本地输入文件目录白名单（逗号/分号分隔） | 不限制 |
 | `FLOW_MUSIC_MAX_CREDITS` | 单次命令/调用允许消耗的最大积分数 | `10` |
+| `FLOW_MUSIC_MAX_USD` | 单次官方 `gemini-api` 调用允许消耗的最大预估美元额度 | `1.0` |
+| `FLOW_MUSIC_ALLOW_PAID_API` | 设为 `1`/`true` 时才允许 `--provider auto` 自动路由至付费 `gemini-api` | `false` |
 | `FLOW_MUSIC_NO_SPEND` | 设为 `1`/`true` 时禁用所有消耗积分工具 | `false` |
-| `GEMINI_API_KEY` | 可选：Google AI Studio API Key，用于无浏览器调用官方 `gemini-api` Lyria（可用 `FLOW_MUSIC_GEMINI_API_KEY` 覆盖） | 无 |
+| `GEMINI_API_KEY` | 可选：Paid Tier Google AI Studio API Key，用于无头调用官方 `gemini-api`（`Lyria 3.5` / `Lyria 4`） | 无 |
 | `FLOW_MUSIC_LIBRARY_PATH` | 本地可复用 BGM 资产库 JSON 索引路径 | `~/.flowmusic-mcp/library.json` |
-| `FLOW_MUSIC_MCP_TOKEN` | 可选：`flowmusic mcp --http` 的 Bearer 鉴权密钥 | 无 |
+| `FLOW_MUSIC_MCP_TOKEN` | `flowmusic mcp --http` 的 Bearer 鉴权密钥（非回环地址监听时必填） | 无 |
 
 ---
 

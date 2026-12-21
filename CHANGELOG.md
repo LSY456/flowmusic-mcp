@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-21
+
+### Added
+- **Multi-Scene Score Progress Notifications & Async Anti-Timeout Mode**:
+  - `executeCueSheetScore` (`src/core/score.ts`) now emits structured `CueSheetProgressEvent` updates across planning, per-segment reuse/generation, `acrossfade` stitching, and final video muxing, while propagating `<jobId>:seg<n>` keys into `jobs.jsonl`.
+  - `flowmusic_score_video` now streams MCP `notifications/progress` in synchronous mode and supports `async: true` (validated up front at zero cost via `planCueSheet()`, returning a `jobId` immediately for polling via `flowmusic_job_status` with restart-resilient ledger fallback — keeping the 15-tool cap intact).
+- **Automated Multi-Arch GHCR Official Container Publishing**:
+  - `.github/workflows/release.yml` now builds and smoke-tests the headless `Dockerfile` (`doctor`, `ffmpeg`, `/workspace` dry-run) and publishes multi-arch (`linux/amd64`, `linux/arm64`) container images to `ghcr.io/lsy456/flowmusic-mcp:<version>` and `:latest` without requiring an npm account.
+
+### Changed
+- Synchronized `package.json`, `plugin.json`, `server.json`, `skills/flowmusic-bgm/SKILL.md`, `README.md`, and `README.zh-CN.md` to `v2.1.0` (updating architecture diagrams, 15-tool inventory including `flowmusic_beat_cut`, `ghcr.io` quick-start instructions, and `v2.0`+ security/budget environment variables).
+
 ## [2.0.0] - 2026-12-20
 
 Major ecosystem release consolidating `v1.4`–`v2.0`: full official `Lyria 4` protocol alignment, native `gflow-cli` `movie.toml` manifest integration, single-arc unified scoring, zero-credit beat-synced auto-cut PV editing, headless Docker containerization, and official MCP Registry metadata.

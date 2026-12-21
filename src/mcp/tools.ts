@@ -31,6 +31,7 @@ import type { SerialTaskQueue } from "../core/queue.js";
 import { resolveProviderRoute } from "../core/router.js";
 import { buildCueSegmentsFromClips, executeCueSheetScore, planCueSheet } from "../core/score.js";
 import { loadGflowManifestForScore } from "../core/gflow-manifest.js";
+import type { GenerateMusicRequest, ProviderId } from "../core/types.js";
 import { mixAudioWithVideo, probeVideoMetadata } from "../core/video.js";
 import type { AsyncJobStore } from "./jobs.js";
 import {
@@ -180,7 +181,8 @@ export const ALL_TOOL_METADATA: readonly ToolMetadata[] = [
   },
   {
     name: "flowmusic_score_video",
-    description: "Orchestrate a multi-scene Cue Sheet (1..12 scenes) with local library reuse, auto routing, up-front total budget check, acrossfade stitching, and optional video mixing.",
+    description:
+      "Orchestrate a multi-scene Cue Sheet (1..12 scenes) with local library reuse, auto routing, up-front total budget check, acrossfade stitching, progress notifications, optional async jobId submission, and optional video mixing.",
     spendsCredits: true,
     annotations: BILLED_GENERATION_ANNOTATIONS
   }
@@ -951,7 +953,7 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
         inputSchema: ScoreVideoInputShape,
         annotations: meta.annotations
       },
-      async (args) => {
+      async (args, extra) => {
         try {
           let resolvedSegments = args.segments;
           let resolvedClipPaths = args.clipPaths;
@@ -990,15 +992,90 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             clipPaths: resolvedClipPaths
           };
 
+          // 无论同步还是异步模式，均先在前景零扣费跑完 planCueSheet，确保预算超限或沙箱越界当场拒绝（charged: "no"）
+          const plan = planCueSheet({
+            request: scoreRequest,
+            budget: deps.budget,
+            libraryPath: deps.config.libraryPath,
+            allowedOutputDir: deps.config.allowedOutputDir,
+            operationLabel: "flowmusic_score_video"
+          });
+
           if (scoreRequest.dryRun) {
-            const report = planCueSheet({
+            return formatJsonResult({ ok: true, result: plan });
+          }
+
+          const runSegmentGenerate = (provider: ProviderId, variantReq: GenerateMusicRequest, segmentIndex: number) =>
+            deps.queue.enqueue({
+              label: `score:${provider}:seg${segmentIndex}`,
+              billed: true,
+              run: async () => {
+                const adapter = deps.registry.get(provider);
+                if (adapter.requiresBrowser === false) {
+                  return adapter.generate(null as unknown as Page, variantReq);
+                }
+                return deps.sessionPool.withPage((page) => adapter.generate(page, variantReq));
+              }
+            });
+
+          if (args.async) {
+            const primaryProvider: ProviderId =
+              plan.segments.find((s) => s.provider)?.provider ?? "gemini-music";
+            const needsVideoMix = Boolean(
+              (scoreRequest.videoPath || (scoreRequest.clipPaths && scoreRequest.clipPaths.length > 0)) &&
+                scoreRequest.mixedVideoOutputPath
+            );
+            const totalSteps = plan.totalSegments + 1 + (needsVideoMix ? 1 : 0);
+            const job = deps.jobStore.createJob({
+              kind: "score",
+              provider: primaryProvider,
+              variants: plan.totalSegments,
+              totalSteps,
+              totalEstimatedCredits: plan.totalEstimatedCredits
+            });
+
+            void executeCueSheetScore({
               request: scoreRequest,
-              budget: deps.budget,
+              ledgerPath: deps.config.jobsLedgerPath,
               libraryPath: deps.config.libraryPath,
               allowedOutputDir: deps.config.allowedOutputDir,
-              operationLabel: "flowmusic_score_video"
+              budget: deps.budget,
+              operationLabel: "flowmusic_score_video",
+              precomputedPlan: plan,
+              jobId: job.jobId,
+              onProgress: (ev) => {
+                deps.jobStore.markRunning(job.jobId, ev.completedSegments, {
+                  completedSteps: ev.step,
+                  totalSteps: ev.totalSteps,
+                  message: ev.message
+                });
+              },
+              executeGenerate: runSegmentGenerate
+            }).then(
+              (scoreResult) => {
+                deps.jobStore.markScoreSucceeded(job.jobId, scoreResult);
+              },
+              (err) => {
+                deps.jobStore.markFailed(job.jobId, toStructuredToolError(err, "maybe"));
+              }
+            );
+
+            return formatJsonResult({
+              ok: true,
+              jobId: job.jobId,
+              kind: "score",
+              status: job.status,
+              totalSegments: plan.totalSegments,
+              reusedSegments: plan.reusedSegments,
+              generatedSegments: plan.generatedSegments,
+              totalEstimatedCredits: plan.totalEstimatedCredits,
+              ...(plan.totalEstimatedUsd !== undefined ? { totalEstimatedUsd: plan.totalEstimatedUsd } : {}),
+              outputPath: plan.outputPath,
+              ...(scoreRequest.mixedVideoOutputPath
+                ? { mixedVideoOutputPath: scoreRequest.mixedVideoOutputPath }
+                : {}),
+              next_action: `Poll flowmusic_job_status with {"jobId":"${job.jobId}"} until status is "succeeded" or "failed".`
             });
-            return formatJsonResult({ ok: true, result: report });
           }
 
           const result = await executeCueSheetScore({
@@ -1008,18 +1085,9 @@ export function registerFlowMusicTools(server: McpServer, deps: McpToolDependenc
             allowedOutputDir: deps.config.allowedOutputDir,
             budget: deps.budget,
             operationLabel: "flowmusic_score_video",
-            executeGenerate: (provider, variantReq, segmentIndex) =>
-              deps.queue.enqueue({
-                label: `score:${provider}:seg${segmentIndex}`,
-                billed: true,
-                run: async () => {
-                  const adapter = deps.registry.get(provider);
-                  if (adapter.requiresBrowser === false) {
-                    return adapter.generate(null as unknown as Page, variantReq);
-                  }
-                  return deps.sessionPool.withPage((page) => adapter.generate(page, variantReq));
-                }
-              })
+            precomputedPlan: plan,
+            onProgress: (ev) => trySendProgress(extra, ev.step, ev.totalSteps, ev.message),
+            executeGenerate: runSegmentGenerate
           });
           return formatJsonResult({ ok: true, result });
         } catch (err) {

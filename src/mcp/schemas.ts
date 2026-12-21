@@ -17,7 +17,9 @@ export const JobStatusInputShape = {
     .string()
     .min(1)
     .optional()
-    .describe("Job ID returned by flowmusic_submit (omit to list recent async jobs)"),
+    .describe(
+      "Job ID returned by an async music or multi-scene score submission (omit to list recent async jobs)"
+    ),
   limit: z
     .number()
     .int()
@@ -362,6 +364,12 @@ export const ScoreVideoInputShape = {
     .boolean()
     .optional()
     .describe("Preview routing, local reuse hits, and total budget without launching browser or spending"),
+  async: z
+    .boolean()
+    .optional()
+    .describe(
+      "Submit multi-scene scoring asynchronously and return a jobId immediately (poll with flowmusic_job_status to avoid client timeouts)"
+    ),
   allowPaidApi: z
     .boolean()
     .optional()

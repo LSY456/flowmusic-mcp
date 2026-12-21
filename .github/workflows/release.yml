@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   id-token: write
+  packages: write
 
 jobs:
   publish:
@@ -73,3 +74,45 @@ jobs:
         run: gh release create "${GITHUB_REF_NAME}" "${{ steps.pack.outputs.tarball }}" SHA256SUMS.txt --title "${GITHUB_REF_NAME}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+
+      # 先在原生 amd64 环境构建并执行无头容器冒烟测试（验证 Node 22、FFmpeg、/workspace 沙箱与 dry-run 管线）。
+      - name: Build and smoke-test headless Docker image
+        run: |
+          docker build -t flowmusic-mcp:smoke .
+          SMOKE_JSON=$(docker run --rm flowmusic-mcp:smoke doctor --provider gemini-api --json)
+          echo "${SMOKE_JSON}"
+          node -e 'const r = JSON.parse(process.argv[1]); if (!r.ok || !r.node.supported) process.exit(1);' "${SMOKE_JSON}"
+          docker run --rm --entrypoint ffmpeg flowmusic-mcp:smoke -version | head -n 1
+          docker run --rm -e GEMINI_API_KEY=smoke-dry-run-only flowmusic-mcp:smoke generate --provider gemini-api --prompt "container smoke preflight" --duration 10 --fit-duration --target-lufs=-16 --out /workspace/smoke.mp3 --dry-run
+
+      # 使用内置 GITHUB_TOKEN 免外部密钥推送多架构官方镜像至 ghcr.io/lsy456/flowmusic-mcp。
+      - name: Set up QEMU for multi-arch container build
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (ghcr.io)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch headless image to ghcr.io
+        run: |
+          IMAGE_REPO=$(echo "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          VERSION_NO_V="${GITHUB_REF_NAME#v}"
+          TAGS="-t ${IMAGE_REPO}:${VERSION_NO_V} -t ${IMAGE_REPO}:${GITHUB_REF_NAME}"
+          if [[ "${VERSION_NO_V}" != *"-"* ]]; then
+            TAGS="${TAGS} -t ${IMAGE_REPO}:latest"
+          fi
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.version=${VERSION_NO_V}" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --label "org.opencontainers.image.description=Headless FlowMusic MCP & CLI (Official Lyria 4 + FFmpeg Video BGM Orchestrator)" \
+            ${TAGS} \
+            --push \
+            .
