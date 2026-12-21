@@ -690,6 +690,15 @@ export async function stitchAudioSegmentsWithFfmpeg(options: {
   }
 }
 
+export interface CueSheetProgressEvent {
+  step: number;
+  totalSteps: number;
+  completedSegments: number;
+  totalSegments: number;
+  phase: "plan" | "segment" | "stitch" | "mix" | "done";
+  message: string;
+}
+
 /**
  * 执行完整的多场景 Cue Sheet 配乐编排：
  * 前置预检与总预算校验 -> 本地零积分复用 / 串行生成缺失段（绝不自动重试）-> 各段精确时长对齐 -> acrossfade 拼接 -> 可选混入视频。
@@ -702,15 +711,46 @@ export async function executeCueSheetScore(options: {
   budget: BudgetGuard;
   operationLabel: string;
   ffmpegPath?: string;
+  precomputedPlan?: CueSheetPlanReport;
+  jobId?: string;
+  onProgress?: (event: CueSheetProgressEvent) => void | Promise<void>;
   executeGenerate: (provider: ProviderId, req: GenerateMusicRequest, segmentIndex: number) => Promise<GenerateMusicResult>;
 }): Promise<CueSheetScoreResult> {
-  const plan = planCueSheet({
-    request: options.request,
-    budget: options.budget,
-    libraryPath: options.libraryPath,
-    allowedOutputDir: options.allowedOutputDir,
-    ffmpegPath: options.ffmpegPath,
-    operationLabel: options.operationLabel
+  const plan =
+    options.precomputedPlan ??
+    planCueSheet({
+      request: options.request,
+      budget: options.budget,
+      libraryPath: options.libraryPath,
+      allowedOutputDir: options.allowedOutputDir,
+      ffmpegPath: options.ffmpegPath,
+      operationLabel: options.operationLabel
+    });
+
+  const needsVideoMix = Boolean(
+    (options.request.videoPath || (options.request.clipPaths && options.request.clipPaths.length > 0)) &&
+      options.request.mixedVideoOutputPath
+  );
+  const totalSteps = plan.segments.length + 1 + (needsVideoMix ? 1 : 0);
+
+  async function emitProgress(event: CueSheetProgressEvent): Promise<void> {
+    if (!options.onProgress) {
+      return;
+    }
+    try {
+      await options.onProgress(event);
+    } catch {
+      // 进度上报为尽力而为，绝不能中断已提交或已扣费的配乐流程
+    }
+  }
+
+  await emitProgress({
+    step: 0,
+    totalSteps,
+    completedSegments: 0,
+    totalSegments: plan.totalSegments,
+    phase: "plan",
+    message: `Planned ${plan.totalSegments} segment(s) (${plan.reusedSegments} reused, ${plan.generatedSegments} to generate)`
   });
 
   const outDir = path.dirname(plan.outputPath);
@@ -733,6 +773,15 @@ export async function executeCueSheetScore(options: {
       let rawSegmentAudioPath = "";
       let trackId = seg.reusedTrackId;
       let creditsUsed = 0;
+
+      await emitProgress({
+        step: seg.index - 1,
+        totalSteps,
+        completedSegments: seg.index - 1,
+        totalSegments: plan.totalSegments,
+        phase: "segment",
+        message: `Processing segment ${seg.index}/${plan.totalSegments} ("${seg.id}", source=${seg.source})`
+      });
 
       if (seg.source === "local_file" || seg.source === "library_reuse") {
         if (!seg.localPath) {
@@ -778,6 +827,7 @@ export async function executeCueSheetScore(options: {
             request: genRequest,
             estimatedCredits: seg.estimatedCredits,
             operationLabel: `${options.operationLabel}:${seg.id}`,
+            jobId: options.jobId ? `${options.jobId}:seg${seg.index}` : undefined,
             executeVariant: (variantReq) => options.executeGenerate(targetProvider, variantReq, seg.index)
           });
 
@@ -830,6 +880,15 @@ export async function executeCueSheetScore(options: {
         trackId,
         creditsUsed
       });
+
+      await emitProgress({
+        step: seg.index,
+        totalSteps,
+        completedSegments: seg.index,
+        totalSegments: plan.totalSegments,
+        phase: "segment",
+        message: `Prepared segment ${seg.index}/${plan.totalSegments} ("${seg.id}")`
+      });
     }
 
     const stitched = await stitchAudioSegmentsWithFfmpeg({
@@ -839,6 +898,15 @@ export async function executeCueSheetScore(options: {
       targetLufs: plan.targetLufs,
       allowedOutputDir: options.allowedOutputDir,
       ffmpegPath: plan.ffmpegPath
+    });
+
+    await emitProgress({
+      step: plan.segments.length + 1,
+      totalSteps,
+      completedSegments: plan.totalSegments,
+      totalSegments: plan.totalSegments,
+      phase: needsVideoMix ? "stitch" : "done",
+      message: `Stitched ${plan.totalSegments} segment(s) into ${path.basename(stitched.outputPath)}`
     });
 
     let mixedVideo: MixVideoAudioResult | undefined;
@@ -871,6 +939,17 @@ export async function executeCueSheetScore(options: {
         duck: options.request.duck,
         allowedOutputDir: options.allowedOutputDir,
         ffmpegPath: plan.ffmpegPath
+      });
+    }
+
+    if (mixedVideo) {
+      await emitProgress({
+        step: totalSteps,
+        totalSteps,
+        completedSegments: plan.totalSegments,
+        totalSegments: plan.totalSegments,
+        phase: "done",
+        message: `Mixed final video into ${path.basename(mixedVideo.outputPath)}`
       });
     }
 

@@ -1,6 +1,6 @@
 ---
 name: flowmusic-bgm
-description: Safe video background music (BGM) generation workflow using flowmusic-mcp (Google Flow Music & Gemini Music Lyria 3.5) and handoff to gflow-cli. Use when generating, trimming, or recovering background music for videos while preventing duplicate credit charges and client timeouts.
+description: Safe video background music (BGM) orchestration workflow using flowmusic-mcp (Google Flow Music, Gemini Music, and official headless Gemini API Lyria 3.5 / Lyria 4) with gflow-cli movie.toml scoring and beat-cut PV editing. Use when generating, trimming, scoring, beat-cutting, or recovering background music for videos while preventing duplicate credit charges and client timeouts.
 ---
 
 # flowmusic-mcp Video BGM Workflow
@@ -11,7 +11,7 @@ Use this skill whenever an agent generates background music via `flowmusic-mcp` 
 
 1. **Never auto-retry a failed or timed-out generation.** If `charged` is `"yes"` or `"maybe"`, call `flowmusic_recover` (or `flowmusic_list_tracks`) first to locate the already-created track and download it with `flowmusic_download` (0 credits).
 2. **Always run a zero-cost preflight before spending credits.** Check `flowmusic_doctor` (or `flowmusic_credits`) and run `flowmusic_submit` / `flowmusic_generate` with `dryRun: true` first to validate output paths, total budget (`FLOW_MUSIC_MAX_CREDITS`), and local `ffmpeg`.
-3. **Prefer `flowmusic_submit` + `flowmusic_job_status` for MCP calls.** Music generation frequently takes 40–90 seconds; async submission returns a `jobId` immediately and avoids MCP client tool timeouts.
+3. **Prefer async submission (`flowmusic_submit` or `flowmusic_score_video` with `async: true`) + `flowmusic_job_status` for MCP calls.** Single-track and multi-scene music generation frequently take 40–180 seconds; async submission returns a `jobId` immediately after zero-cost preflight validation and avoids MCP client tool timeouts.
 
 ## Provider Selection
 
@@ -19,7 +19,7 @@ Use this skill whenever an agent generates background music via `flowmusic-mcp` 
 - **`flowmusic`** (5 credits/track): Best for higher-precision styling, WAV output (`format: "wav"`), and built-in track history (`flowmusic_list_tracks`).
 - **`gemini-api`** (headless official Gemini Interactions API `/v1beta/interactions` via `GEMINI_API_KEY`, Paid Tier required): Zero browser / zero DOM drift; sends native `response_format` (`audio/wav` or `audio/mp3`), reports `estimatedUsdCost`, and supports `lyria-3-clip-preview` (<=30s clips, `$0.04`), `lyria-3.5` (multimodal `matchImagePath` or auto-extracted video frame + text, `$0.08`), and `lyria-4` (`$0.10/turn`, full songs, `referenceAudioPath` 3s..300s instrumental audio conditioning, `previousInteractionId` multi-turn editing, and structured Markdown `songPlan` + `savePlan` sidecar).
 - **`auto`** (`tier: "draft" | "studio"`): Pre-submit policy router (never retries or switches providers after spend). Refuses to silently route to paid `gemini-api` unless `allowPaidApi: true` (`--allow-paid-api` or `FLOW_MUSIC_ALLOW_PAID_API=true`) is explicitly set; otherwise defaults to free `gemini-music` for `draft` and `flowmusic` for `studio` / WAV. Paid API calls are also guarded by `FLOW_MUSIC_MAX_USD` (default `$1.00`).
-- **Multi-scene videos**: Use `flowmusic_score_video` (always with `dryRun: true` first) to combine local library reuse + generated cues into one `acrossfade`-stitched track.
+- **Multi-scene videos & `gflow-cli` projects**: Use `flowmusic_score_video` (always with `dryRun: true` first, then `async: true` + `flowmusic_job_status` for multi-act runs) with `segments`, `clipPaths`, or `gflowManifestPath` (`movie.toml`); pass `singleArc: true` on `<=60s` PVs to score all scenes in a single unified track (consistent key/BPM, 1 track cost). Pair with `flowmusic_beat_cut` (0 credits) to cut multiple video clips directly on musical downbeats.
 
 ## Standard End-to-End Flow
 

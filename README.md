@@ -9,7 +9,7 @@
 
 > **Unofficial Notice**: `flowmusic-mcp` is an independent open-source community project and is **not** affiliated with, endorsed by, or sponsored by Google, Google DeepMind, Flow Music, or Gemini. Please comply with the target services' terms of service and safeguard your personal session state.
 
-An open-source TypeScript **CLI & MCP Server** that drives **Google Flow Music** (`https://www.flowmusic.app`) and **Gemini Music** (`https://gemini.google.com/music`) Lyria 3.5 music generation and local MP3/WAV downloading via your local Chrome/Edge browser (`playwright-core` CDP) — built for billing-safe AI video background music (BGM) workflows with [`gflow-cli`](https://github.com/google-gemini) and MCP agents.
+An open-source TypeScript **CLI & MCP Server** acting as a **Billing-Safe, Video-Aware BGM Orchestrator** across **Google Flow Music** (`https://www.flowmusic.app`, 5 credits, MP3/WAV), **Gemini Music** (`https://gemini.google.com/music`, 0 credits, MP3) via your local Chrome/Edge browser (`playwright-core` CDP), and the official headless **Gemini Interactions API** (`/v1beta/interactions`, `Lyria 3.5` & `Lyria 4` WAV/MP3 + Song Plan) — purpose-built for AI video scoring, native [`gflow-cli`](https://github.com/google-gemini) `movie.toml` cue sheets, and beat-synced PV editing.
 
 ---
 
@@ -53,15 +53,19 @@ Generated end-to-end with **Antigravity + `gflow-cli` + `flowmusic-mcp`** (`1280
 
 ```mermaid
 flowchart LR
-  A["CLI / MCP Client"] --> B["BudgetGuard + dry-run + Path Sandbox"]
+  A["CLI / Stdio & HTTP MCP"] --> B["BudgetGuard (Credits + USD) + dry-run + Dual Path Sandbox"]
+  B --> L["library.json (0-credit Local Reuse)"]
   B --> C["SerialTaskQueue (Single Worker / No Auto-Retry)"]
-  C --> D["jobs.jsonl Local Ledger"]
+  C --> D["jobs.jsonl Ledger + AsyncJobStore"]
   C --> E["BrowserSessionPool (Local Chrome/Edge + Proxy)"]
+  C --> F3["GeminiApiAdapter (Headless REST / Lyria 3.5 & Lyria 4 WAV + Song Plan)"]
   E --> F1["Flow Music (5 credits / MP3 & WAV)"]
   E --> F2["Gemini Music (0 credits / MP3)"]
-  F1 --> G["Async ffmpeg Trim, Fade & Loudnorm + ffprobe"]
+  L --> G["FFmpeg Engine (fit-duration / seamless-loop / loudnorm / score / beats / beat-cut / mix)"]
+  F1 --> G
   F2 --> G
-  G --> H["gflowAudio -> gflow_video_assemble"]
+  F3 --> G
+  G --> H["gflowAudio / Scored PV (movie.toml + beat-cut)"]
 ```
 
 ---
@@ -72,14 +76,14 @@ flowchart LR
 
 ```bash
 # Run directly via npx
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.0.0/flowmusic-mcp-2.0.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz doctor
 
 # Or install globally
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.0.0/flowmusic-mcp-2.0.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz
 
-# Or run headless Docker (Node 22 + FFmpeg, zero browser, for gemini-api & local FFmpeg tools)
-docker build -t flowmusic-mcp .
-docker run --rm -p 3847:3847 -e FLOW_MUSIC_MCP_TOKEN=change-me -e GEMINI_API_KEY=$GEMINI_API_KEY -v "${PWD}/out:/workspace" flowmusic-mcp
+# Or pull & run the official headless GHCR container (Node 22 + FFmpeg, zero browser, for gemini-api & local FFmpeg tools)
+docker pull ghcr.io/lsy456/flowmusic-mcp:latest
+docker run --rm -p 3847:3847 -e FLOW_MUSIC_MCP_TOKEN=change-me -e GEMINI_API_KEY=$GEMINI_API_KEY -v "${PWD}/out:/workspace" ghcr.io/lsy456/flowmusic-mcp:latest
 ```
 
 ### Build from Source
@@ -208,19 +212,20 @@ Both `generate` and `download` return a standardized `gflowAudio` object (`audio
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz",
         "mcp"
       ],
       "env": {
         "FLOW_MUSIC_PROXY": "http://127.0.0.1:7897",
-        "FLOW_MUSIC_MAX_CREDITS": "10"
+        "FLOW_MUSIC_MAX_CREDITS": "10",
+        "FLOW_MUSIC_MAX_USD": "1.0"
       }
     }
   }
 }
 ```
 
-Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `flowmusic_generate` and `flowmusic_submit`):
+Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `flowmusic_generate`, `flowmusic_submit`, and `flowmusic_score_video`, keeping all 12 zero-spend tools):
 
 ```json
 {
@@ -229,7 +234,7 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v1.3.0/flowmusic-mcp-1.3.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz",
         "mcp",
         "--no-spend"
       ],
@@ -245,10 +250,10 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
 
 | Tool | Spends Credits | Key Annotations | Purpose |
 | :--- | :---: | :--- | :--- |
-| `flowmusic_doctor` | No | `readOnlyHint: true` | Inspect Node.js, browser, proxy, pool, and budget config |
-| `flowmusic_list_providers` | No | `readOnlyHint: true` | List supported providers and protocol readiness |
+| `flowmusic_doctor` | No | `readOnlyHint: true` | Inspect Node.js, browser, proxy, pool, sandboxes, and budget config |
+| `flowmusic_list_providers` | No | `readOnlyHint: true` | List supported providers (`flowmusic`, `gemini-music`, `gemini-api`) and protocol readiness |
 | `flowmusic_queue_status` | No | `readOnlyHint: true` | Inspect serial task queue state and recent history |
-| `flowmusic_job_status` | No | `readOnlyHint: true` | Poll async job status/result (falls back to `jobs.jsonl` after restart) |
+| `flowmusic_job_status` | No | `readOnlyHint: true` | Poll async `submit` / `score_video(async:true)` job status & result (with `jobs.jsonl` restart fallback) |
 | `flowmusic_credits` | No | `readOnlyHint: true` | Query remaining credits |
 | `flowmusic_list_tracks` | No | `readOnlyHint: true` | List recent generated tracks |
 | `flowmusic_recover` | No | `destructiveHint: false` | Match unfinished ledger jobs to remote tracks & optionally download |
@@ -256,9 +261,10 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
 | `flowmusic_mix` | No | `destructiveHint: false` | Mix local video + BGM (+ optional voiceover) with replace-audio or sidechain ducking |
 | `flowmusic_library_search` | No | `readOnlyHint: true` | Search local reusable BGM asset library (`~/.flowmusic-mcp/library.json`) by mood/tags/duration |
 | `flowmusic_beats` | No | `readOnlyHint: true` | Detect beat/onset timestamps & estimated BPM from local audio via `ffmpeg` (`beats.json`) |
-| `flowmusic_generate` | Yes | `destructiveHint: true` | Synchronous generation (+ `dryRun`, `variants`, `fitDuration`, `targetLufs`, progress) |
-| `flowmusic_submit` | Yes | `destructiveHint: true` | Async submission returning `jobId` immediately to prevent client timeouts |
-| `flowmusic_score_video` | Yes | `destructiveHint: true` | Multi-scene Cue Sheet (1..12 scenes) with local reuse, `auto` routing, total budget check, and `acrossfade` stitching |
+| `flowmusic_beat_cut` | No | `destructiveHint: false` | Auto-cut and assemble multiple video clips synced to BGM beat/downbeat markers via `ffmpeg` |
+| `flowmusic_generate` | Yes | `destructiveHint: true` | Synchronous generation (+ `dryRun`, `variants`, `fitDuration`, `targetLufs`, `Lyria 4` options, progress) |
+| `flowmusic_submit` | Yes | `destructiveHint: true` | Async single/variant submission returning `jobId` immediately to prevent client timeouts |
+| `flowmusic_score_video` | Yes | `destructiveHint: true` | Multi-scene Cue Sheet (`segments` / `clipPaths` / `gflowManifestPath` + `singleArc`, progress & `async: true`) |
 
 ---
 
@@ -282,12 +288,15 @@ The repository and release tarball ship [`plugin.json`](./plugin.json), [`mcp_co
 | `FLOW_MUSIC_CDP_URL` | Optional existing Chrome CDP URL to attach to | None |
 | `FLOW_MUSIC_FFMPEG_PATH` | Explicit `ffmpeg` binary path (`--fit-duration` / `--target-lufs`) | `ffmpeg` in `PATH` |
 | `FLOW_MUSIC_FFPROBE_PATH` | Explicit `ffprobe` binary path (duration backfill) | Sibling of `ffmpeg` or `PATH` |
-| `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` | Optional sandbox root directory for local audio writes | Unrestricted |
+| `FLOW_MUSIC_ALLOWED_OUTPUT_DIR` | Optional sandbox root directory for local audio/video writes | Unrestricted |
+| `FLOW_MUSIC_ALLOWED_INPUT_DIR` | Optional allowlist (comma/semicolon-separated) for local input file reads | Unrestricted |
 | `FLOW_MUSIC_MAX_CREDITS` | Max estimated credits allowed per command/call | `10` |
+| `FLOW_MUSIC_MAX_USD` | Max estimated USD allowed per official `gemini-api` call | `1.0` |
+| `FLOW_MUSIC_ALLOW_PAID_API` | Allow `--provider auto` to route to paid `gemini-api` (`1` / `true`) | `false` |
 | `FLOW_MUSIC_NO_SPEND` | Set to `1` / `true` to disable all credit-spending tools | `false` |
-| `GEMINI_API_KEY` | Optional Google AI Studio API key for headless `gemini-api` Lyria (`FLOW_MUSIC_GEMINI_API_KEY` overrides) | None |
+| `GEMINI_API_KEY` | Optional Paid Tier Google AI Studio API key for headless `gemini-api` (`Lyria 3.5` / `Lyria 4`) | None |
 | `FLOW_MUSIC_LIBRARY_PATH` | Local reusable BGM asset library JSON path | `~/.flowmusic-mcp/library.json` |
-| `FLOW_MUSIC_MCP_TOKEN` | Optional Bearer token for `flowmusic mcp --http` | None |
+| `FLOW_MUSIC_MCP_TOKEN` | Bearer token for `flowmusic mcp --http` (required on non-loopback hosts) | None |
 
 ---
 

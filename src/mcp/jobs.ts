@@ -1,37 +1,51 @@
 import crypto from "node:crypto";
 import type { FlowMusicErrorCode, StructuredFlowMusicError } from "../core/errors.js";
 import { readLatestJobRecords } from "../core/ledger.js";
+import type { CueSheetScoreResult } from "../core/score.js";
 import type { GeneratedTrack, GenerateMusicResult, JobLedgerRecord, ProviderId } from "../core/types.js";
 
 export type AsyncJobStatus = "queued" | "running" | "succeeded" | "failed";
+export type AsyncJobKind = "generate" | "score";
 
 export interface AsyncGenerationJob {
   jobId: string;
+  kind: AsyncJobKind;
   provider: ProviderId;
   status: AsyncJobStatus;
   variants: number;
   completedVariants: number;
+  totalSteps?: number;
+  completedSteps?: number;
+  progressMessage?: string;
   totalEstimatedCredits: number;
   createdAt: string;
   updatedAt: string;
   result?: GenerateMusicResult;
+  scoreResult?: CueSheetScoreResult;
   error?: StructuredFlowMusicError;
 }
 
 const MAX_STORED_ASYNC_JOBS = 100;
 
 /**
- * 内存异步生成任务表，供 flowmusic_submit 与 flowmusic_job_status 共享。
+ * 内存异步任务表，供 flowmusic_submit、flowmusic_score_video(async:true) 与 flowmusic_job_status 共享。
  * 保留最近 100 条记录以防止长驻 MCP 进程内存增长；找不到时可按 jobKey 回退查询 jobs.jsonl。
  */
 export interface AsyncJobStore {
   createJob(input: {
+    kind?: AsyncJobKind;
     provider: ProviderId;
     variants: number;
+    totalSteps?: number;
     totalEstimatedCredits: number;
   }): AsyncGenerationJob;
-  markRunning(jobId: string, completedVariants?: number): void;
+  markRunning(
+    jobId: string,
+    completedVariants?: number,
+    progress?: { completedSteps?: number; totalSteps?: number; message?: string }
+  ): void;
   markSucceeded(jobId: string, result: GenerateMusicResult): void;
+  markScoreSucceeded(jobId: string, scoreResult: CueSheetScoreResult): void;
   markFailed(jobId: string, error: StructuredFlowMusicError): void;
   getJob(jobId: string, ledgerPath?: string): AsyncGenerationJob | null;
   listJobs(limit?: number): AsyncGenerationJob[];
@@ -59,10 +73,12 @@ export function createAsyncJobStore(): AsyncJobStore {
       const now = new Date().toISOString();
       const job: AsyncGenerationJob = {
         jobId: crypto.randomUUID(),
+        kind: input.kind ?? "generate",
         provider: input.provider,
         status: "queued",
         variants: input.variants,
         completedVariants: 0,
+        ...(input.totalSteps !== undefined ? { totalSteps: input.totalSteps, completedSteps: 0 } : {}),
         totalEstimatedCredits: input.totalEstimatedCredits,
         createdAt: now,
         updatedAt: now
@@ -72,7 +88,7 @@ export function createAsyncJobStore(): AsyncJobStore {
       return { ...job };
     },
 
-    markRunning(jobId, completedVariants) {
+    markRunning(jobId, completedVariants, progress) {
       const job = jobs.get(jobId);
       if (!job) {
         return;
@@ -80,6 +96,15 @@ export function createAsyncJobStore(): AsyncJobStore {
       job.status = "running";
       if (completedVariants !== undefined) {
         job.completedVariants = completedVariants;
+      }
+      if (progress?.completedSteps !== undefined) {
+        job.completedSteps = progress.completedSteps;
+      }
+      if (progress?.totalSteps !== undefined) {
+        job.totalSteps = progress.totalSteps;
+      }
+      if (progress?.message !== undefined) {
+        job.progressMessage = progress.message;
       }
       job.updatedAt = new Date().toISOString();
     },
@@ -91,7 +116,25 @@ export function createAsyncJobStore(): AsyncJobStore {
       }
       job.status = "succeeded";
       job.completedVariants = job.variants;
+      if (job.totalSteps !== undefined) {
+        job.completedSteps = job.totalSteps;
+      }
       job.result = result;
+      job.updatedAt = new Date().toISOString();
+    },
+
+    markScoreSucceeded(jobId, scoreResult) {
+      const job = jobs.get(jobId);
+      if (!job) {
+        return;
+      }
+      job.status = "succeeded";
+      job.completedVariants = job.variants;
+      if (job.totalSteps !== undefined) {
+        job.completedSteps = job.totalSteps;
+      }
+      job.progressMessage = `Completed (${scoreResult.outputPath})`;
+      job.scoreResult = scoreResult;
       job.updatedAt = new Date().toISOString();
     },
 
@@ -111,17 +154,23 @@ export function createAsyncJobStore(): AsyncJobStore {
         return { ...found };
       }
 
-      // 进程重启后内存中无记录时，按 jobId 精确键或 <jobId>:v<n> 多变体前缀回退查询本地账本
+      // 进程重启后内存中无记录时，按 jobId 精确键、<jobId>:v<n> 多变体前缀或 <jobId>:seg<n> 多幕配乐前缀回退查询本地账本
       if (!ledgerPath) {
         return null;
       }
       const variantPrefix = `${jobId}:v`;
+      const segmentPrefix = `${jobId}:seg`;
       const matchedRecords: JobLedgerRecord[] = readLatestJobRecords(ledgerPath)
-        .filter((r) => r.jobKey === jobId || r.jobKey.startsWith(variantPrefix))
+        .filter(
+          (r) =>
+            r.jobKey === jobId || r.jobKey.startsWith(variantPrefix) || r.jobKey.startsWith(segmentPrefix)
+        )
         .sort((a, b) => a.jobKey.localeCompare(b.jobKey));
       if (matchedRecords.length === 0) {
         return null;
       }
+
+      const isScoreJob = matchedRecords.some((r) => r.jobKey.startsWith(segmentPrefix));
 
       const firstRecord = matchedRecords[0]!;
       let earliestCreatedAt = firstRecord.createdAt;
@@ -193,6 +242,7 @@ export function createAsyncJobStore(): AsyncJobStore {
 
       return {
         jobId,
+        kind: isScoreJob ? "score" : "generate",
         provider: firstRecord.provider,
         status: mappedStatus,
         variants: matchedRecords.length,
