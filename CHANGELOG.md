@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-22
+
+### Fixed
+- Fixed multi-arch `linux/arm64` GHCR container builds hanging under QEMU Node 22 emulation by running `npm ci` and `npm run build` on native `FROM --platform=$BUILDPLATFORM node:22-alpine` stages (`builder` and `prod-deps`, zero native C++ deps) and copying `dist/` + `node_modules/` into the target-arch Alpine runtime stage.
+- Added `timeout-minutes: 20` guard to `.github/workflows/release.yml` to prevent stalled release runs.
+
 ## [2.1.0] - 2026-12-21
 
 ### Added

@@ -33,15 +33,19 @@ afterEach(() => {
 describe("v2.1: score progress notifications, async job mode, GHCR release workflow & doc parity", () => {
   it("aligns GHCR release workflow permissions, smoke test, and 15-tool README inventory", () => {
     const releaseYml = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
+    const dockerfile = fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8");
     const readmeEn = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
     const readmeZh = fs.readFileSync(path.join(ROOT, "README.zh-CN.md"), "utf8");
 
     expect(releaseYml).toContain("packages: write");
+    expect(releaseYml).toContain("timeout-minutes: 20");
     expect(releaseYml).toContain("docker/setup-qemu-action@v3");
     expect(releaseYml).toContain("docker/setup-buildx-action@v3");
     expect(releaseYml).toContain("docker/login-action@v3");
     expect(releaseYml).toContain("tr '[:upper:]' '[:lower:]'");
     expect(releaseYml).toContain("doctor --provider gemini-api --json");
+    expect(dockerfile).toContain("FROM --platform=$BUILDPLATFORM node:22-alpine AS builder");
+    expect(dockerfile).toContain("FROM --platform=$BUILDPLATFORM node:22-alpine AS prod-deps");
 
     expect(readmeEn).toContain("ghcr.io/lsy456/flowmusic-mcp:latest");
     expect(readmeZh).toContain("ghcr.io/lsy456/flowmusic-mcp:latest");
