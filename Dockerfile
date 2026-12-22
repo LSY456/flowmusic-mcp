@@ -3,7 +3,9 @@
 # Designed for official Gemini Interactions API (gemini-api / Lyria 3.5 & 4)
 # plus zero-credit local FFmpeg tools (mix, score, beats, beat-cut, library).
 
-FROM node:22-alpine AS builder
+# Run npm ci / tsc on the native $BUILDPLATFORM (zero native C++ deps) to avoid
+# Node 22 + Alpine QEMU linux/arm64 user-mode deadlocks during multi-arch builds.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json tsconfig.json ./
@@ -11,6 +13,12 @@ RUN npm ci
 
 COPY src ./src
 RUN npm run build
+
+FROM --platform=$BUILDPLATFORM node:22-alpine AS prod-deps
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
 
 FROM node:22-alpine AS runtime
 WORKDIR /app
@@ -23,8 +31,7 @@ ENV NODE_ENV=production \
     FLOW_MUSIC_ALLOWED_INPUT_DIR=/workspace
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-
+COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY skills ./skills
 COPY assets ./assets

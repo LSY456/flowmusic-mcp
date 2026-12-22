@@ -76,10 +76,10 @@ flowchart LR
 
 ```bash
 # Run directly via npx
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.1/flowmusic-mcp-2.1.1.tgz doctor
 
 # Or install globally
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.1/flowmusic-mcp-2.1.1.tgz
 
 # Or pull & run the official headless GHCR container (Node 22 + FFmpeg, zero browser, for gemini-api & local FFmpeg tools)
 docker pull ghcr.io/lsy456/flowmusic-mcp:latest
@@ -212,7 +212,7 @@ Both `generate` and `download` return a standardized `gflowAudio` object (`audio
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.1/flowmusic-mcp-2.1.1.tgz",
         "mcp"
       ],
       "env": {
@@ -234,7 +234,7 @@ Read-only / zero-spend mode (append `"--no-spend"` to `args`; physically omits `
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.0/flowmusic-mcp-2.1.0.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.1/flowmusic-mcp-2.1.1.tgz",
         "mcp",
         "--no-spend"
       ],
