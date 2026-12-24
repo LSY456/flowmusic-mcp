@@ -3,7 +3,7 @@
   "name": "io.github.LSY456/flowmusic-mcp",
   "title": "FlowMusic MCP — Billing-Safe Video BGM Orchestrator",
   "description": "Billing-safe CLI & MCP server for Google Flow Music, Gemini Music, and official headless Gemini API (Lyria 3.5 / Lyria 4), with local FFmpeg video mix, seamless loops, multi-scene cue sheets, beat detection, beat-cut PV editing, and reusable BGM library.",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "repository": {
     "url": "https://github.com/LSY456/flowmusic-mcp",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "flowmusic-mcp",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "transport": {
         "type": "stdio"
       },

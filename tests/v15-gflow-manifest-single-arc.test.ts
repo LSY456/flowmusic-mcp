@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BudgetGuard } from "../src/core/budget.js";
 import { loadGflowManifestForScore, parseGflowMovieToml } from "../src/core/gflow-manifest.js";
+import { upsertLibraryTrack } from "../src/core/library.js";
 import { detectFfmpegPath } from "../src/core/media.js";
 import {
   collapseSegmentsToSingleArc,
@@ -223,4 +224,46 @@ prompt = "Green and violet aurora dancing overhead"
       message: expect.stringContaining("act1")
     });
   }, 30_000);
+
+  it("respects top-level reuseLocal=false (--no-reuse-local) when singleArc is enabled (v2.1.2)", () => {
+    const tmpDir = makeTempDir();
+    const libraryPath = path.join(tmpDir, "library.json");
+    const existingAudio = path.join(tmpDir, "cached-ambient.wav");
+    fs.writeFileSync(existingAudio, Buffer.from("RIFF0000WAVE"));
+    upsertLibraryTrack(libraryPath, {
+      trackId: "cached-lunar-1",
+      provider: "flowmusic",
+      title: "Lunar Ambient Harp",
+      localPath: existingAudio,
+      prompt: "delicate music box solo harp nocturnal cosmic lullaby ambient",
+      bgmPreset: "ambient",
+      instrumental: true
+    });
+
+    const segments = [
+      { id: "act1", prompt: "delicate music box solo harp nocturnal cosmic lullaby", durationSeconds: 8, bgmPreset: "ambient" as const },
+      { id: "act2", prompt: "serene moonlit ambient resolution", durationSeconds: 8, bgmPreset: "ambient" as const }
+    ];
+
+    const collapsed = collapseSegmentsToSingleArc(segments);
+    expect(collapsed.reuseLocal).toBeUndefined();
+
+    const planNoReuse = planCueSheet({
+      request: {
+        segments,
+        outputPath: path.join(tmpDir, "fresh.wav"),
+        provider: "flowmusic",
+        singleArc: true,
+        reuseLocal: false,
+        dryRun: true
+      },
+      budget: new BudgetGuard({ noSpend: false, maxCredits: 10 }),
+      libraryPath,
+      operationLabel: "test:single-arc-no-reuse"
+    });
+    expect(planNoReuse.reusedSegments).toBe(0);
+    expect(planNoReuse.generatedSegments).toBe(1);
+    expect(planNoReuse.segments[0]?.source).toBe("generate");
+    expect(planNoReuse.totalEstimatedCredits).toBe(5);
+  });
 });

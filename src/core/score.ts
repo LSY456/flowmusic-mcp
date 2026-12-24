@@ -210,7 +210,7 @@ export function collapseSegmentsToSingleArc(
   let allInstrumental = true;
   let firstProvider: ProviderSelection | undefined;
   let firstTier: QualityTier | undefined;
-  let allowReuseLocal = true;
+  let explicitReuseFalse = false;
 
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]!;
@@ -254,7 +254,7 @@ export function collapseSegmentsToSingleArc(
       firstTier = seg.tier;
     }
     if (seg.reuseLocal === false) {
-      allowReuseLocal = false;
+      explicitReuseFalse = true;
     }
   }
 
@@ -302,7 +302,7 @@ export function collapseSegmentsToSingleArc(
     instrumental: allInstrumental,
     ...(firstProvider ? { provider: firstProvider } : {}),
     ...(firstTier ? { tier: firstTier } : {}),
-    reuseLocal: allowReuseLocal,
+    ...(explicitReuseFalse ? { reuseLocal: false } : {}),
     ...(promptTruncated ? { promptTruncated: true } : {})
   };
 }
