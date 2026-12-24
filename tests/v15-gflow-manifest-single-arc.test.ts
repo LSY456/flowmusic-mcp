@@ -248,22 +248,25 @@ prompt = "Green and violet aurora dancing overhead"
     const collapsed = collapseSegmentsToSingleArc(segments);
     expect(collapsed.reuseLocal).toBeUndefined();
 
-    const planNoReuse = planCueSheet({
-      request: {
-        segments,
-        outputPath: path.join(tmpDir, "fresh.wav"),
-        provider: "flowmusic",
-        singleArc: true,
-        reuseLocal: false,
-        dryRun: true
-      },
-      budget: new BudgetGuard({ noSpend: false, maxCredits: 10 }),
-      libraryPath,
-      operationLabel: "test:single-arc-no-reuse"
-    });
-    expect(planNoReuse.reusedSegments).toBe(0);
-    expect(planNoReuse.generatedSegments).toBe(1);
-    expect(planNoReuse.segments[0]?.source).toBe("generate");
-    expect(planNoReuse.totalEstimatedCredits).toBe(5);
+    // CI Runner 未安装 ffmpeg 时跳过依赖 assertFfmpegAvailable 的 planCueSheet 断言
+    if (detectFfmpegPath()) {
+      const planNoReuse = planCueSheet({
+        request: {
+          segments,
+          outputPath: path.join(tmpDir, "fresh.wav"),
+          provider: "flowmusic",
+          singleArc: true,
+          reuseLocal: false,
+          dryRun: true
+        },
+        budget: new BudgetGuard({ noSpend: false, maxCredits: 10 }),
+        libraryPath,
+        operationLabel: "test:single-arc-no-reuse"
+      });
+      expect(planNoReuse.reusedSegments).toBe(0);
+      expect(planNoReuse.generatedSegments).toBe(1);
+      expect(planNoReuse.segments[0]?.source).toBe("generate");
+      expect(planNoReuse.totalEstimatedCredits).toBe(5);
+    }
   });
 });
