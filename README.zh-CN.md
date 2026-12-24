@@ -76,10 +76,10 @@ flowchart LR
 
 ```bash
 # 免克隆直接运行
-npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.1/flowmusic-mcp-2.1.1.tgz doctor
+npx -y https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.2/flowmusic-mcp-2.1.2.tgz doctor
 
 # 或全局安装
-npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.1/flowmusic-mcp-2.1.1.tgz
+npm install -g https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.2/flowmusic-mcp-2.1.2.tgz
 
 # 或一键拉取运行官方无头 GHCR Docker 镜像（内置 Node 22 + FFmpeg，免浏览器运行 gemini-api 与本地剪辑/混音工具）
 docker pull ghcr.io/lsy456/flowmusic-mcp:latest
@@ -212,7 +212,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.1/flowmusic-mcp-2.1.1.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.2/flowmusic-mcp-2.1.2.tgz",
         "mcp"
       ],
       "env": {
@@ -234,7 +234,7 @@ flowmusic recover --provider flowmusic --download-dir ./bgm-output
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.1/flowmusic-mcp-2.1.1.tgz",
+        "https://github.com/LSY456/flowmusic-mcp/releases/download/v2.1.2/flowmusic-mcp-2.1.2.tgz",
         "mcp",
         "--no-spend"
       ],

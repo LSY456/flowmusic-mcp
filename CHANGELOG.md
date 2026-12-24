@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-24
+
+### Fixed
+- Fixed `--single-arc` (`collapseSegmentsToSingleArc` in `src/core/score.ts`) unconditionally setting `reuseLocal: true` on the collapsed segment, which previously overrode top-level `--no-reuse-local` / `reuseLocal: false` and caused `flowmusic score` / `flowmusic_score_video` to reuse cached library tracks instead of generating fresh audio.
+
 ## [2.1.1] - 2026-12-22
 
 ### Fixed
